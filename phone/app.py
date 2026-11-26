@@ -264,6 +264,9 @@ nav .ico{display:block;font-size:18px;line-height:1.2}
     <button class="b" onclick="kodi('Input.ExecuteAction','select')">OK</button>
     <button class="b" onclick="kodi('Input.ExecuteAction','right')">▶</button>
   </div>
+  <div class="row" style="margin-top:12px">
+    <button class="b pri" onclick="sendtv()">📺 Mandar a la tele</button>
+  </div>
   <div class="row" style="margin-top:10px">
     <button class="b" onclick="kodi('Input.ExecuteAction','up')">▲</button>
     <button class="b" onclick="kodi('Input.ExecuteAction','back')">↩</button>
@@ -288,6 +291,7 @@ async function key(k){api('/api/roku/key',{key:k}).then(()=>toast(k))}
 async function app(id){api('/api/roku/app',{id}).then(()=>toast('app '+id))}
 async function inp(n){api('/api/roku/input',{input:n}).then(()=>toast('HDMI '+n))}
 async function kodi(method,action){api('/api/kodi',{method,params:{action}}).then(r=>toast(r.ok?'kodi ok':'kodi error'))}
+async function sendtv(){toast('mandando…');const r=await api('/api/kodi/totv',{});toast(r.ok?'en la tele':'falló: '+(r.error||''))}
 async function play(item){toast('enviando…');const r=await api('/api/cast',{url:item.url,ctype:item.ctype,title:item.title});toast(r.ok?'reproduciendo':'falló: '+(r.error||''));refresh()}
 async function load(){const c=await api('/api/catalog');const g=$('#cat');g.innerHTML='';
   c.items.forEach(it=>{const b=document.createElement('button');b.className='card';
@@ -301,6 +305,16 @@ async function refresh(){const s=await api('/api/state');
 load();refresh();setInterval(refresh,8000);
 </script></body></html>
 """
+
+
+def kodi_current_file() -> str | None:
+    res = kodi("Player.GetItem", {"playerid": 0, "properties": ["file"]})
+    item = (res.get("result") or {}).get("item") or {}
+    return item.get("file")
+
+
+def media_url(host: str, path: str) -> str:
+    return f"http://{host}/media?p={urllib.parse.quote(path, safe='')}"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -333,6 +347,41 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
+            return
+        if path == "/media":
+            target = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("p", [None])[0]
+            if not target or not Path(target).is_file():
+                self.send_error(404, "no file")
+                return
+            data = Path(target)
+            size = data.stat().st_size
+            start, end = 0, size - 1
+            rng = self.headers.get("Range", "")
+            if rng.startswith("bytes="):
+                a, _, b = rng[6:].partition("-")
+                start = int(a) if a else 0
+                end = int(b) if b else size - 1
+                end = min(end, size - 1)
+            length = end - start + 1
+            self.send_response(206 if rng else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(length))
+            if rng:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            with data.open("rb") as fh:
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+                    remaining -= len(chunk)
             return
         if path == "/api/catalog":
             self._json({"items": catalog()})
@@ -373,6 +422,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/roku/input":
             self._json({"ok": roku(f"/launch/tvinput.hdmi{int(body.get('input', 1))}")})
+            return
+        if path == "/api/kodi/totv":
+            file_path = body.get("path") or kodi_current_file()
+            if not file_path:
+                self._json({"ok": False, "error": "kodi no esta reproduciendo nada"})
+                return
+            if not Path(file_path).is_file():
+                self._json({"ok": False, "error": f"no alcanzo {file_path}"})
+                return
+            host = self.headers.get("Host") or "127.0.0.1"
+            ok, msg = cast_play(media_url(host, file_path), "video/mp4", Path(file_path).name)
+            if ok:
+                subprocess.run([str(ROKU), "launch", "tvinput.hdmi1"], capture_output=True, timeout=15)
+            self._json({"ok": ok, "msg": msg, "url": media_url(host, file_path)})
             return
         if path == "/api/kodi":
             res = kodi(body.get("method", "JSONRPC.Ping"), body.get("params") or {})
