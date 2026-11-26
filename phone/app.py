@@ -1,0 +1,397 @@
+#!/usr/bin/env python3
+"""kubo-phone - the Kubo remote, opened from the phone.
+
+Serves a mobile web app on the LAN and does the actual work server-side:
+  * casts to the Chromecast on the TV (and switches the Roku TV input)
+  * drives the Roku over ECP (d-pad, apps, inputs)
+  * drives Kodi on this machine over JSON-RPC
+
+    python3 app.py [--port 8899]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HOME = Path.home()
+ROKU = HOME / "bin/roku"
+ROKU_IP = "192.168.68.101"
+CAST_IP = "192.168.68.110"
+KODI = "http://[::1]:8080/jsonrpc"
+CATALOG = HOME / "kubo/roku/app/data/catalog.json"
+
+LOCK = threading.Lock()
+CAST = None
+
+
+# ---------------------------------------------------------------- cast ----
+def cast_device(wait: float = 12.0):
+    from pychromecast import get_chromecasts
+
+    global CAST
+    with LOCK:
+        if CAST is not None:
+            try:
+                _ = CAST.status
+                return CAST
+            except Exception:  # noqa: BLE001
+                CAST = None
+        casts, browser = get_chromecasts(known_hosts=[CAST_IP], timeout=6)
+        if not casts:
+            browser.stop_discovery()
+            return None
+        cast = casts[0]
+        cast.wait(timeout=wait)
+        CAST = cast
+        return cast
+
+
+def cast_play(url: str, ctype: str, title: str) -> tuple[bool, str]:
+    cast = cast_device()
+    if cast is None:
+        return False, "chromecast offline"
+    try:
+        cast.media_controller.play_media(url, ctype, title=title)
+    except Exception as exc:  # noqa: BLE001
+        global CAST
+        CAST = None
+        return False, str(exc)
+    deadline = time.time() + 35
+    while time.time() < deadline:
+        time.sleep(2)
+        st = cast.media_controller.status
+        if st.player_state in ("PLAYING", "BUFFERING"):
+            return True, st.player_state
+        if st.idle_reason == "ERROR":
+            return False, "load failed"
+    return True, "loading"
+
+
+def cast_control(action: str, value: float) -> tuple[bool, str]:
+    cast = cast_device()
+    if cast is None:
+        return False, "chromecast offline"
+    mc = cast.media_controller
+    if action == "play":
+        mc.play()
+    elif action == "pause":
+        mc.pause()
+    elif action == "stop":
+        mc.stop()
+    elif action == "seek":
+        mc.seek(value)
+    elif action == "vol":
+        cast.set_volume(max(0.0, min(1.0, value)))
+    else:
+        return False, "unknown action"
+    return True, action
+
+
+# ---------------------------------------------------------------- roku ----
+def roku(path: str) -> bool:
+    try:
+        req = urllib.request.Request(f"http://{ROKU_IP}:8060{path}", data=b"", method="POST")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return 200 <= r.status < 300
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def tv_input() -> str:
+    try:
+        with urllib.request.urlopen(f"http://{ROKU_IP}:8060/query/active-app", timeout=4) as r:
+            body = r.read().decode("utf-8", "replace")
+        import re
+
+        m = re.search(r'id="([^"]+)"', body)
+        return m.group(1) if m else "?"
+    except Exception:  # noqa: BLE001
+        return "offline"
+
+
+# ---------------------------------------------------------------- kodi ----
+def kodi(method: str, params: dict | None = None) -> dict:
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}).encode()
+    req = urllib.request.Request(KODI, data=payload, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=6) as r:
+            return json.loads(r.read())
+    except Exception as exc:  # noqa: BLE001
+        return {"error": str(exc)}
+
+
+# ------------------------------------------------------------- catalog ----
+def catalog() -> list[dict]:
+    items: list[dict] = []
+    if CATALOG.exists():
+        raw = json.loads(CATALOG.read_text())
+        for it in raw.get("items", raw):
+            if it.get("video"):
+                items.append(
+                    {
+                        "kind": "film",
+                        "title": it["title"],
+                        "url": it["video"],
+                        "ctype": "video/mp4",
+                        "poster": it.get("poster", ""),
+                    }
+                )
+    items.append(
+        {
+            "kind": "live",
+            "title": "DW Español (noticias)",
+            "url": "https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8",
+            "ctype": "application/x-mpegURL",
+            "poster": "",
+        }
+    )
+    items.append(
+        {
+            "kind": "live",
+            "title": "France 24 Español",
+            "url": "https://static.france24.com/live/F24_ES_HI_HLS/live_tv.m3u8",
+            "ctype": "application/x-mpegURL",
+            "poster": "",
+        }
+    )
+    return items
+
+
+# ------------------------------------------------------------------ web ----
+PAGE = r"""<!DOCTYPE html>
+<html lang="es"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#05070c">
+<title>Kubo</title>
+<style>
+:root{--bg:#05070c;--panel:#0f1420;--line:#1e2636;--txt:#f2f5fb;--muted:#8d9ab2;--accent:#6d8cff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.45 -apple-system,"Segoe UI",Roboto,sans-serif;padding-bottom:74px}
+header{position:sticky;top:0;z-index:9;backdrop-filter:blur(14px);background:#05070ce6;border-bottom:1px solid var(--line);padding:12px 16px;display:flex;align-items:center;gap:10px}
+.logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(145deg,#a06bff,#6d8cff);display:grid;place-items:center;font-weight:800}
+h1{font-size:19px;margin:0;letter-spacing:.4px}
+#status{margin-left:auto;font-size:12px;color:var(--muted);text-align:right;line-height:1.2}
+.dot{display:inline-block;width:7px;height:7px;border-radius:9px;background:#2fdc8a;margin-right:5px}
+.dot.off{background:#ff5f6d}
+section{padding:14px 16px 4px;display:none}
+section.on{display:block}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:1.1px;color:var(--muted);margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;text-align:left;padding:0}
+.card img{width:100%;aspect-ratio:2/3;object-fit:cover;background:#111}
+.card .t{padding:8px 9px;font-size:13px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:46px}
+.badge{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;padding:0 9px 8px;display:block}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+button.b{background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:12px;padding:13px 16px;font-size:15px;flex:1;min-width:96px}
+button.b:active{background:#1b2436}
+button.pri{background:linear-gradient(145deg,#7a63ff,#5b7bff);border:0;font-weight:700}
+.dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:280px;margin:0 auto}
+.dpad button{aspect-ratio:1;font-size:20px}
+.dpad .ok{background:#1b2436;font-weight:700}
+input[type=range]{width:100%;accent-color:var(--accent)}
+nav{position:fixed;bottom:0;left:0;right:0;background:#070a12;border-top:1px solid var(--line);display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+nav a{flex:1;text-align:center;font-size:11px;color:var(--muted);text-decoration:none;padding:7px 0;border-radius:10px}
+nav a.on{color:var(--txt);background:#131a28}
+nav .ico{display:block;font-size:18px;line-height:1.2}
+#toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%) translateY(20px);background:#1b2436;border:1px solid var(--line);color:var(--txt);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:50}
+#toast.on{opacity:1;transform:translateX(-50%)}
+</style></head><body>
+<header><div class="logo">K</div><h1>Kubo</h1>
+<div id="status"><span id="dot" class="dot"></span><span id="statxt">…</span></div></header>
+
+<section id="s-tv" class="on">
+  <h2>Ahora en la tele</h2>
+  <div id="now" style="color:var(--muted);font-size:14px;margin-bottom:12px">—</div>
+  <div class="row" style="margin-bottom:14px">
+    <button class="b" onclick="ctl('pause')">⏸ Pausa</button>
+    <button class="b" onclick="ctl('play')">▶️ Seguir</button>
+    <button class="b" onclick="ctl('stop')">⏹ Parar</button>
+  </div>
+  <h2>Volumen</h2>
+  <input id="vol" type="range" min="0" max="100" value="100" onchange="ctl('vol',this.value/100)">
+  <h2 style="margin-top:18px">Catálogo</h2>
+  <div id="cat" class="grid"></div>
+</section>
+
+<section id="s-roku">
+  <h2>Tele</h2>
+  <div class="dpad">
+    <span></span><button class="b" onclick="key('Up')">▲</button><span></span>
+    <button class="b" onclick="key('Left')">◀</button><button class="b ok" onclick="key('Select')">OK</button><button class="b" onclick="key('Right')">▶</button>
+    <span></span><button class="b" onclick="key('Down')">▼</button><span></span>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button class="b" onclick="key('Back')">↩ Atrás</button>
+    <button class="b" onclick="key('Home')">🏠 Inicio</button>
+  </div>
+  <h2 style="margin-top:18px">Apps</h2>
+  <div class="row">
+    <button class="b" onclick="app('252585')">Pluto</button>
+    <button class="b" onclick="app('12')">Netflix</button>
+    <button class="b" onclick="app('837')">YouTube</button>
+    <button class="b" onclick="app('552828')">ViX</button>
+    <button class="b" onclick="app('41468')">Tubi</button>
+    <button class="b" onclick="app('13')">Prime</button>
+  </div>
+  <h2 style="margin-top:18px">Entradas</h2>
+  <div class="row">
+    <button class="b" onclick="inp(1)">HDMI 1</button>
+    <button class="b" onclick="inp(2)">HDMI 2</button>
+    <button class="b" onclick="inp(3)">HDMI 3</button>
+    <button class="b" onclick="inp(4)">HDMI 4</button>
+  </div>
+</section>
+
+<section id="s-kodi">
+  <h2>Kodi (esta compu)</h2>
+  <div class="row">
+    <button class="b" onclick="kodi('Input.ExecuteAction','playpause')">⏯ Play/Pausa</button>
+    <button class="b" onclick="kodi('Input.ExecuteAction','stop')">⏹ Stop</button>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button class="b" onclick="kodi('Input.ExecuteAction','left')">◀</button>
+    <button class="b" onclick="kodi('Input.ExecuteAction','select')">OK</button>
+    <button class="b" onclick="kodi('Input.ExecuteAction','right')">▶</button>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button class="b" onclick="kodi('Input.ExecuteAction','up')">▲</button>
+    <button class="b" onclick="kodi('Input.ExecuteAction','back')">↩</button>
+    <button class="b" onclick="kodi('Input.ExecuteAction','down')">▼</button>
+  </div>
+</section>
+
+<nav>
+  <a class="on" data-s="tv" onclick="tab(this)"><span class="ico">📺</span>Tele</a>
+  <a data-s="roku" onclick="tab(this)"><span class="ico">🎛️</span>Roku</a>
+  <a data-s="kodi" onclick="tab(this)"><span class="ico">🅺</span>Kodi</a>
+</nav>
+<div id="toast"></div>
+<script>
+const $=s=>document.querySelector(s);
+function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),2200)}
+async function api(p,body){const r=await fetch(p,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return r.json().catch(()=>({}))}
+function tab(a){document.querySelectorAll('nav a').forEach(x=>x.classList.remove('on'));a.classList.add('on');
+  document.querySelectorAll('section').forEach(s=>s.classList.remove('on'));$('#s-'+a.dataset.s).classList.add('on');refresh()}
+async function ctl(action,value){const r=await api('/api/control',{action,value:value||0});toast(r.ok?'ok':(r.error||'error'));refresh()}
+async function key(k){api('/api/roku/key',{key:k}).then(()=>toast(k))}
+async function app(id){api('/api/roku/app',{id}).then(()=>toast('app '+id))}
+async function inp(n){api('/api/roku/input',{input:n}).then(()=>toast('HDMI '+n))}
+async function kodi(method,action){api('/api/kodi',{method,params:{action}}).then(r=>toast(r.ok?'kodi ok':'kodi error'))}
+async function play(item){toast('enviando…');const r=await api('/api/cast',{url:item.url,ctype:item.ctype,title:item.title});toast(r.ok?'reproduciendo':'falló: '+(r.error||''));refresh()}
+async function load(){const c=await api('/api/catalog');const g=$('#cat');g.innerHTML='';
+  c.items.forEach(it=>{const b=document.createElement('button');b.className='card';
+    b.innerHTML=(it.poster?`<img loading="lazy" src="${it.poster}" alt="">`:'')+
+      `<div class="t">${it.title}</div><span class="badge">${it.kind}</span>`;
+    b.onclick=()=>play(it);g.appendChild(b)})}
+async function refresh(){const s=await api('/api/state');
+  $('#dot').className='dot'+(s.dongle&&s.dongle.online?'':' off');
+  $('#statxt').textContent=(s.dongle&&s.dongle.online?'tele conectada':'tele apagada')+'<br>'+s.tv.input;
+  $('#now').textContent=(s.dongle&&s.dongle.media&&s.dongle.media.title)||(s.dongle&&s.dongle.media&&s.dongle.media.state)||'nada reproduciéndose'}
+load();refresh();setInterval(refresh,8000);
+</script></body></html>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    def _json(self, obj, code: int = 200):
+        payload = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _body(self) -> dict:
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            return json.loads(self.rfile.read(n) or b"{}")
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            payload = PAGE.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if path == "/api/catalog":
+            self._json({"items": catalog()})
+            return
+        if path == "/api/state":
+            cast = cast_device(wait=6)
+            media = {"state": None, "title": None}
+            online = False
+            if cast is not None:
+                try:
+                    st = cast.media_controller.status
+                    media = {"state": st.player_state, "title": st.title}
+                    online = True
+                except Exception:  # noqa: BLE001
+                    pass
+            self._json({"dongle": {"online": online, "media": media}, "tv": {"input": tv_input()}})
+            return
+        self.send_error(404)
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        body = self._body()
+        if path == "/api/cast":
+            ok, msg = cast_play(body.get("url", ""), body.get("ctype", "video/mp4"), body.get("title", ""))
+            if ok:
+                subprocess.run([str(ROKU), "launch", "tvinput.hdmi1"], capture_output=True, timeout=15)
+            self._json({"ok": ok, "msg": msg})
+            return
+        if path == "/api/control":
+            ok, msg = cast_control(body.get("action", ""), float(body.get("value") or 0))
+            self._json({"ok": ok, "msg": msg})
+            return
+        if path == "/api/roku/key":
+            self._json({"ok": roku(f"/keypress/{body.get('key', 'Home')}")})
+            return
+        if path == "/api/roku/app":
+            self._json({"ok": roku(f"/launch/{body.get('id', '')}")})
+            return
+        if path == "/api/roku/input":
+            self._json({"ok": roku(f"/launch/tvinput.hdmi{int(body.get('input', 1))}")})
+            return
+        if path == "/api/kodi":
+            res = kodi(body.get("method", "JSONRPC.Ping"), body.get("params") or {})
+            self._json({"ok": "error" not in res, "result": res.get("result")})
+            return
+        self.send_error(404)
+
+
+def main(argv: list[str]) -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--port", type=int, default=8899)
+    p.add_argument("--bind", default="0.0.0.0")
+    a = p.parse_args(argv)
+    srv = ThreadingHTTPServer((a.bind, a.port), Handler)
+    srv.daemon_threads = True
+    print(f"kubo-phone on http://{a.bind}:{a.port}", flush=True)
+    srv.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
