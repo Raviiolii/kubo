@@ -28,6 +28,16 @@ ROKU_IP = "192.168.68.101"
 CAST_IP = "192.168.68.110"
 KODI = "http://[::1]:8080/jsonrpc"
 CATALOG = HOME / "kubo/roku/app/data/catalog.json"
+PLUTO_CACHE = HOME / "agent-workspace/out/castctl/pluto_es.json"
+PROXY = "http://192.168.68.113:8766"
+PLUTO_API = "https://api.pluto.tv/v2/channels?lang=es"
+PLUTO_HLS = (
+    "https://service-stitcher.clusters.pluto.tv/stitch/hls/channel/{id}/master.m3u8"
+    "?advertisingId=&appName=web&appVersion=5.2.2&deviceDNT=0&deviceId=&deviceMake=Chrome"
+    "&deviceModel=web&deviceType=web&deviceVersion=1&includeExtendedEvents=false&sid="
+    "&userId=&serverSideAds=true"
+)
+PLUTO_WANTED = ("novela", "series", "cine", "mexic", "drama", "comedia", "retro", "kanal d")
 
 LOCK = threading.Lock()
 CAST = None
@@ -130,8 +140,54 @@ def kodi(method: str, params: dict | None = None) -> dict:
 
 
 # ------------------------------------------------------------- catalog ----
+def pluto_items() -> list[dict]:
+    try:
+        if PLUTO_CACHE.exists():
+            data = json.loads(PLUTO_CACHE.read_text())
+        else:
+            req = urllib.request.Request(PLUTO_API, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read())
+            PLUTO_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            PLUTO_CACHE.write_text(json.dumps(data))
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for ch in data:
+        name = ch.get("name") or ""
+        if not any(k in name.lower() for k in PLUTO_WANTED):
+            continue
+        target = urllib.parse.quote(PLUTO_HLS.format(id=ch["_id"]), safe="")
+        out.append(
+            {
+                "kind": "pluto",
+                "title": name,
+                "url": f"{PROXY}/h/x.m3u8?u={target}",
+                "ctype": "application/x-mpegURL",
+                "poster": ch.get("colorLogoPNG") or "",
+            }
+        )
+    return out
+
+
+def ensure_proxy() -> None:
+    """The dongle needs the HLS proxy for Pluto (it rejects AES-128 playlists)."""
+    import socket
+
+    with socket.socket() as s:
+        s.settimeout(1)
+        if s.connect_ex(("192.168.68.113", 8766)) == 0:
+            return
+    subprocess.Popen(
+        [sys.executable, str(HOME / "agent-workspace/bin/castproxy.py"), "--port", "8766"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
 def catalog() -> list[dict]:
-    items: list[dict] = []
+    items: list[dict] = pluto_items() or []
     if CATALOG.exists():
         raw = json.loads(CATALOG.read_text())
         for it in raw.get("items", raw):
@@ -449,6 +505,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--port", type=int, default=8899)
     p.add_argument("--bind", default="0.0.0.0")
     a = p.parse_args(argv)
+    ensure_proxy()
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     srv.daemon_threads = True
     print(f"kubo-phone on http://{a.bind}:{a.port}", flush=True)
