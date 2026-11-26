@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="KItem" extends="Group">
+  <interface>
+    <field id="itemContent" type="node" />
+    <field id="focusPercent" type="float" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/components/KItem.brs" />
+  <children>
+    <Rectangle id="card" width="320" height="250" color="0x111722" />
+    <Poster id="poster" translation="[32,18]" width="256" height="180" />
+    <Label id="label" translation="[16,206]" width="288" height="32" horizAlign="center" color="0xDDE3F0" font="font:SmallSystemFont" />
+    <Rectangle id="ring" width="320" height="250" color="0x6D8CFF" visible="false" />
+  </children>
+</component>

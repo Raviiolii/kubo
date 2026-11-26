@@ -1,0 +1,114 @@
+{
+ "title": "Kubo",
+ "subtitle": "Cine libre en tu tele",
+ "items": [
+  {
+   "id": "variety-1925-restored-720p-hd",
+   "title": "Variety – Varieté",
+   "poster": "https://archive.org/services/img/variety-1925-restored-720p-hd",
+   "video": "https://archive.org/download/variety-1925-restored-720p-hd/variety-1925-restored-720p-hd.mp4"
+  },
+  {
+   "id": "royalwedding1951film",
+   "title": "Royal Wedding 1951 Fred Astaire",
+   "poster": "https://archive.org/services/img/royalwedding1951film",
+   "video": "https://archive.org/download/royalwedding1951film/royal%20wedding%20%281951%20%20film%29.mp4"
+  },
+  {
+   "id": "the-killer-meteors-1976-jackie-chan-jimmy-wang-yu",
+   "title": "The Killer Meteors 風雨雙流星",
+   "poster": "https://archive.org/services/img/the-killer-meteors-1976-jackie-chan-jimmy-wang-yu",
+   "video": "https://archive.org/download/the-killer-meteors-1976-jackie-chan-jimmy-wang-yu/The%20Killer%20Meteors%20%281976%29%20Jackie%20Chan%2C%20Jimmy%20Wang%20Yu.ia.mp4"
+  },
+  {
+   "id": "the-agency-1980",
+   "title": "The Agency",
+   "poster": "https://archive.org/services/img/the-agency-1980",
+   "video": "https://archive.org/download/the-agency-1980/The%20Agency%20%281980%29.ia.mp4"
+  },
+  {
+   "id": "walk-cheerfully",
+   "title": "Walk Cheerfully",
+   "poster": "https://archive.org/services/img/walk-cheerfully",
+   "video": "https://archive.org/download/walk-cheerfully/Walk%20Cheerfully.mp4"
+  },
+  {
+   "id": "shotgun-stories-2007-dvdrip",
+   "title": "Shotgun Stories",
+   "poster": "https://archive.org/services/img/shotgun-stories-2007-dvdrip",
+   "video": "https://archive.org/download/shotgun-stories-2007-dvdrip/Shotgun%20Stories%202007%20dvdrip.mp4"
+  },
+  {
+   "id": "IAccuseMyParents",
+   "title": "I Accuse My Parents",
+   "poster": "https://archive.org/services/img/IAccuseMyParents",
+   "video": "https://archive.org/download/IAccuseMyParents/IAccuseMyParents.mp4"
+  },
+  {
+   "id": "INVERSIONBehnamBehzadiFilmClip2UNCERTAINREGARD2016",
+   "title": "INVERSION Behnam Behzadi Film Clip 2",
+   "poster": "https://archive.org/services/img/INVERSIONBehnamBehzadiFilmClip2UNCERTAINREGARD2016",
+   "video": "https://archive.org/download/INVERSIONBehnamBehzadiFilmClip2UNCERTAINREGARD2016/INVERSION%20-%20Behnam%20Behzadi%20Film%20Clip%202%20%28UN%20CERTAIN%20REGARD%202016%29.mp4"
+  },
+  {
+   "id": "OutpostInMorocco",
+   "title": "Outpost In Morocco",
+   "poster": "https://archive.org/services/img/OutpostInMorocco",
+   "video": "https://archive.org/download/OutpostInMorocco/OutpostInMorocco.mp4"
+  },
+  {
+   "id": "OutlawBrother",
+   "title": "My Outlaw Brother",
+   "poster": "https://archive.org/services/img/OutlawBrother",
+   "video": "https://archive.org/download/OutlawBrother/MyOutlawBrother.mp4"
+  },
+  {
+   "id": "PJ_Herbie",
+   "title": "Petticoat Junction \"Herbie Gets Drafted\"",
+   "poster": "https://archive.org/services/img/PJ_Herbie",
+   "video": "https://archive.org/download/PJ_Herbie/PJ_HerbieGetsDrafted.mp4"
+  },
+  {
+   "id": "twilight-people-1972",
+   "title": "Twilight People",
+   "poster": "https://archive.org/services/img/twilight-people-1972",
+   "video": "https://archive.org/download/twilight-people-1972/Twilight%20People%201972.ia.mp4"
+  },
+  {
+   "id": "turismo-de-carretera-1968",
+   "title": "Turismo De Carretera",
+   "poster": "https://archive.org/services/img/turismo-de-carretera-1968",
+   "video": "https://archive.org/download/turismo-de-carretera-1968/Turismo%20de%20carretera%20%281968%29.mp4"
+  },
+  {
+   "id": "underwater-city-1962",
+   "title": "The Underwater City",
+   "poster": "https://archive.org/services/img/underwater-city-1962",
+   "video": "https://archive.org/download/underwater-city-1962/underwater%20city%201962.ia.mp4"
+  },
+  {
+   "id": "two-and-two-by-babak-anvari",
+   "title": "Two And Two By Babak Anvari",
+   "poster": "https://archive.org/services/img/two-and-two-by-babak-anvari",
+   "video": "https://archive.org/download/two-and-two-by-babak-anvari/Two%20and%20Two-%20by%20Babak%20Anvari.mp4"
+  },
+  {
+   "id": "two-man-submarine",
+   "title": "Two Man Submarine",
+   "poster": "https://archive.org/services/img/two-man-submarine",
+   "video": "https://archive.org/download/two-man-submarine/Two-Man%20Submarine.mp4"
+  },
+  {
+   "id": "I_Cant_Escape_1934",
+   "title": "I Can't Escape",
+   "poster": "https://archive.org/services/img/I_Cant_Escape_1934",
+   "video": "https://archive.org/download/I_Cant_Escape_1934/I_Cant_Escape.mp4"
+  },
+  {
+   "id": "Jag_Ar_Gnorka",
+   "title": "Jag Ar Gnorka",
+   "poster": "https://archive.org/services/img/Jag_Ar_Gnorka",
+   "video": "https://archive.org/download/Jag_Ar_Gnorka/Jag_Ar_Gnorka_web.mp4"
+  }
+ ]
+}

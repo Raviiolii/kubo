@@ -1,0 +1,11 @@
+title=Kubo
+subtitle=Hub de streaming
+major_version=1
+minor_version=0
+build_version=1
+mm_icon_focus_hd=pkg:/images/icon_focus_hd.png
+mm_icon_focus_sd=pkg:/images/icon_focus_sd.png
+splash_screen_hd=pkg:/images/splash_hd.png
+splash_screen_sd=pkg:/images/splash_hd.png
+splash_color=#05070C
+bgcolor=#05070C

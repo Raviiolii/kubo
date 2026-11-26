@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="MainScene" extends="Scene">
+  <script type="text/brightscript" uri="pkg:/components/MainScene.brs" />
+  <children>
+    <Poster id="bg" uri="pkg:/images/bg.png" width="1920" height="1080" />
+    <Label id="brand" text="Kubo" font="font:LargeBoldSystemFont" color="0xF4F6FB" translation="[96,52]" />
+    <Label id="tagline" text="Cine libre, gratis y sin cuenta" font="font:SmallSystemFont" color="0x93A0B8" translation="[100,132]" />
+    <MarkupGrid id="grid" translation="[96,196]" itemComponentName="KItem" numColumns="5" numRows="2" itemSize="[320,250]" itemSpacing="[28,28]" />
+    <Label id="hint" text="Elige una pelicula y presiona OK" font="font:SmallSystemFont" color="0x93A0B8" translation="[96,760]" />
+    <Video id="video" visible="false" width="1920" height="1080" />
+    <Label id="status" text="" font="font:MediumSystemFont" color="0xFFFFFF" translation="[96,880]" visible="false" />
+  </children>
+</component>
