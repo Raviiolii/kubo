@@ -289,14 +289,57 @@ def _shape(edges: list[dict]) -> tuple:
     return tuple(out)
 
 
-def search(q: str, n: int = 12) -> list[dict]:
+def search(q: str, n: int = 12, fresh: bool = False) -> list[dict]:
+    """fresh=True se salta la caché: para preguntar "¿ya está gratis?"."""
     q = (q or "").strip()
     if len(q) < 2:
         return []
+    if fresh:
+        return _search_live(q, n)
     try:
         return list(_search_cached(q.lower(), n))
     except Exception:  # noqa: BLE001
         return []
+
+
+def _search_live(q: str, n: int) -> list[dict]:
+    try:
+        data = _post({"query": QUERY, "variables": {"c": "MX", "l": "es", "q": q, "n": n}})
+    except Exception:  # noqa: BLE001
+        return []
+    edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
+    return list(_shape(edges))
+
+
+def norm_title(t: str) -> str:
+    t = (t or "").lower()
+    for ch in "áàäâãéèëêíìïîóòöôõúùüûñç:;,.!?'\"()-–—":
+        t = t.replace(ch, " " if ch in ":;,.!?'\"()-–—" else ch)
+    return " ".join(t.split())
+
+
+def availability(title: str) -> dict | None:
+    """¿Se puede ver gratis hoy? Busca el título exacto y resume sus ofertas."""
+    want = norm_title(title)
+    best = None
+    for item in _search_live(title, 8):
+        if norm_title(item["title"]) == want:
+            best = item
+            break
+    if best is None:
+        return None
+    free = [o for o in best["offers"] if o["type"] in ("FREE", "ADS")]
+    return {
+        "title": best["title"],
+        "year": best.get("year"),
+        "type": best.get("type"),
+        "overview": best.get("overview"),
+        "poster": best.get("poster"),
+        "free": bool(free),
+        "where": free[0]["provider"] if free else "",
+        "offers": best["offers"],
+        "apps": best["apps"],
+    }
 
 
 def trending(n: int = 24) -> list[dict]:

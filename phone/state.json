@@ -1,1 +1,31 @@
-{"favs": [], "recent": []}
+{
+ "favs": [
+  {
+   "title": "El Chavo animado",
+   "year": 2000,
+   "type": "SHOW",
+   "poster": "https://images.justwatch.com/poster/330145903/s332/el-chavo-animado.jpg",
+   "free": true,
+   "where": "ViX",
+   "checked": 1795797820,
+   "free_since": 1795797820
+  },
+  {
+   "title": "Stranger Things",
+   "year": 2000,
+   "type": "SHOW",
+   "poster": "https://images.justwatch.com/poster/345507052/s332/stranger-things.jpg",
+   "free": false,
+   "where": "",
+   "checked": 1795797820
+  }
+ ],
+ "recent": [
+  {
+   "title": "Pokémon",
+   "year": 1997,
+   "type": "SHOW",
+   "poster": "https://images.justwatch.com/poster/249116779/s332/pokemon.jpg"
+  }
+ ]
+}

@@ -109,6 +109,28 @@ def fav_toggle(item: dict) -> dict:
     return data
 
 
+def favs_check() -> dict:
+    """Pregunta por cada título de Mi lista si ya se puede ver gratis."""
+    data = store()
+    for f in data["favs"]:
+        try:
+            av = guide.availability(f["title"])
+        except Exception:  # noqa: BLE001
+            continue
+        if not av:
+            f["checked"] = int(time.time())
+            continue
+        f["free"] = av["free"]
+        f["where"] = av["where"]
+        f["checked"] = int(time.time())
+        if av["free"]:
+            f.setdefault("free_since", int(time.time()))
+        if av.get("poster") and not f.get("poster"):
+            f["poster"] = av["poster"]
+    store_save(data)
+    return data
+
+
 def recent_add(item: dict) -> dict:
     data = store()
     title = (item.get("title") or "").strip()
@@ -165,6 +187,75 @@ def cast_play(url: str, ctype: str, title: str) -> tuple[bool, str]:
         if st.idle_reason == "ERROR":
             return False, "load failed"
     return True, "loading"
+
+
+GUESS_TYPE = {
+    ".m3u8": "application/x-mpegURL",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".ts": "video/mp2t",
+    ".mp3": "audio/mpeg",
+    ".aac": "audio/aac",
+}
+
+
+def guess_type(url: str) -> str:
+    path = urllib.parse.urlparse(url).path.lower()
+    for ext, ctype in GUESS_TYPE.items():
+        if path.endswith(ext):
+            return ctype
+    return "video/mp4"
+
+
+def proxied(url: str, referer: str = "", ua: str = "") -> str:
+    """Mete cualquier enlace por el proxy: HLS reescrito, AES descifrado, CORS."""
+    if url.startswith(PROXY):
+        return url
+    q = "u=" + urllib.parse.quote(url, safe="")
+    if referer:
+        q += "&r=" + urllib.parse.quote(referer, safe="")
+    if ua:
+        q += "&ua=" + urllib.parse.quote(ua, safe="")
+    if url.split("?")[0].lower().endswith(".m3u8"):
+        return f"{PROXY}/h/x.m3u8?{q}"
+    return f"{PROXY}/p/x.bin?{q}"
+
+
+def probe(url: str, referer: str = "", ua: str = "") -> dict:
+    q = "u=" + urllib.parse.quote(url, safe="")
+    if referer:
+        q += "&r=" + urllib.parse.quote(referer, safe="")
+    if ua:
+        q += "&ua=" + urllib.parse.quote(ua, safe="")
+    try:
+        with urllib.request.urlopen(f"{PROXY}/probe?{q}", timeout=20) as r:
+            return json.loads(r.read())
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
+def chromecast_input() -> str:
+    """Qué HDMI trae el Chromecast: los dos pueden llamarse igual en el menú."""
+    try:
+        apps = roku_apps()
+    except Exception:  # noqa: BLE001
+        apps = []
+    ports = [a["id"] for a in apps if a["id"].startswith("tvinput.hdmi")]
+    if not ports:
+        return "tvinput.hdmi1"
+    # El dongle reporta standby=False solo cuando ve una pantalla encendida.
+    try:
+        import pychromecast
+
+        casts, browser = pychromecast.get_chromecasts(known_hosts=[CAST_IP], timeout=5)
+        browser.stop_discovery()
+        if casts:
+            return "tvinput.hdmi1"
+    except Exception:  # noqa: BLE001
+        pass
+    return ports[0]
 
 
 def cast_control(action: str, value: float) -> tuple[bool, str]:
@@ -379,6 +470,14 @@ input.q:focus{border-color:var(--accent)}
 .chip:disabled{opacity:.45}
 button.star{background:none;border:0;color:var(--muted);font-size:17px;line-height:1;padding:0 4px;vertical-align:2px}
 button.star.on{color:#ffd166}
+#sheet{position:fixed;inset:0;background:#05070cf2;backdrop-filter:blur(8px);z-index:60;display:none;overflow-y:auto;padding:16px 16px 90px}
+#sheet.on{display:block}
+#sheet .top{display:flex;gap:14px}
+#sheet .top img{width:104px;height:154px;border-radius:12px;object-fit:cover;background:#111;flex:none}
+#sheet h3{margin:0 0 4px;font-size:18px;line-height:1.2}
+#sheet .ov{color:var(--muted);font-size:14px;line-height:1.45;margin:10px 0 14px}
+#sheet .x{position:absolute;right:14px;top:12px;font-size:22px;background:none;border:0;color:var(--txt)}
+.chip.free{font-weight:600}
 </style></head><body>
 <header><div class="logo">K</div><h1>Kubo</h1>
 <div id="status"><span id="dot" class="dot"></span><span id="statxt">…</span></div></header>
@@ -389,7 +488,7 @@ button.star.on{color:#ffd166}
     <div class="row" id="recientes"></div>
   </div>
   <div style="padding-top:12px">
-    <h2>Mi lista</h2>
+    <h2>Mi lista <button class="chip" onclick="checaFavs()" style="float:right;font-size:11px">revisar gratis</button></h2>
     <div class="row" id="miLista"></div>
   </div>
   <h2 style="margin-top:16px">Dónde verlo</h2>
@@ -403,6 +502,23 @@ button.star.on{color:#ffd166}
   </div>
   <div id="res" style="margin-top:6px"><p class="hint">cargando lo más visto en México…</p></div>
 </section>
+
+<section id="s-cast">
+  <h2>Pegar enlace</h2>
+  <p class="hint" style="padding:0 0 8px">Cualquier enlace .m3u8, .mp4 o .ts. Si el sitio pide Referer, pégalo abajo. Kubo lo pasa por el proxy (CORS, AES-128, rangos) y lo manda al Chromecast.</p>
+  <input id="link" class="q" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://…/video.m3u8">
+  <input id="ref" class="q" type="url" style="margin-top:8px" placeholder="Referer (opcional): https://sitio.com/">
+  <div class="row" style="margin-top:9px">
+    <button class="b" onclick="pegar()">📋 Pegar</button>
+    <button class="b" onclick="checaLink()">🔍 Probar</button>
+    <button class="b pri" onclick="castear()">📡 Mandar a la tele</button>
+  </div>
+  <div id="linkinfo" class="hint"></div>
+  <h2 style="margin-top:18px">Recientes</h2>
+  <div class="row" id="linksRecientes"></div>
+</section>
+
+<div id="sheet"></div>
 
 <section id="s-tv" class="on">
   <h2>Ahora en la tele</h2>
@@ -471,6 +587,7 @@ button.star.on{color:#ffd166}
 
 <nav>
   <a class="on" data-s="buscar" onclick="tab(this)"><span class="ico">🔎</span>Buscar</a>
+  <a data-s="cast" onclick="tab(this)"><span class="ico">📡</span>Cast</a>
   <a data-s="tv" onclick="tab(this)"><span class="ico">📺</span>Tele</a>
   <a data-s="roku" onclick="tab(this)"><span class="ico">🎛️</span>Roku</a>
   <a data-s="kodi" onclick="tab(this)"><span class="ico">🅺</span>Kodi</a>
@@ -482,6 +599,29 @@ function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clea
 async function api(p,body){const r=await fetch(p,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return r.json().catch(()=>({}))}
 function tab(a){document.querySelectorAll('nav a').forEach(x=>x.classList.remove('on'));a.classList.add('on');
   document.querySelectorAll('section').forEach(s=>s.classList.remove('on'));$('#s-'+a.dataset.s).classList.add('on');refresh()}
+async function pegar(){
+  try{const t=await navigator.clipboard.readText();if(t){$('#link').value=t.trim();checaLink()}}
+  catch(e){toast('el navegador no dejó leer el portapapeles')}
+}
+let LINKINFO=null;
+async function checaLink(){
+  const u=$('#link').value.trim();
+  if(!u){toast('pega un enlace');return}
+  $('#linkinfo').textContent='probando…';
+  const r=await api('/api/probe?u='+encodeURIComponent(u)+(($('#ref').value.trim())?'&r='+encodeURIComponent($('#ref').value.trim()):''));
+  LINKINFO=r;
+  if(!r.ok){$('#linkinfo').textContent='no abre: '+(r.error||'?');return}
+  const t=r.playlist?(r.encrypted?'HLS cifrado (se descifra en el proxy)':'HLS'):(r.type||'archivo');
+  $('#linkinfo').textContent=`${t} · ${r.status} · ${r.live?'en vivo':'bajo demanda'}`;
+}
+async function castear(){
+  const u=$('#link').value.trim();
+  if(!u){toast('pega un enlace');return}
+  toast('mandando al Chromecast…');
+  const r=await api('/api/castlink',{url:u,referer:$('#ref').value.trim(),title:u.split('/').pop().slice(0,60)});
+  toast(r.ok?'reproduciendo en la tele':'falló: '+(r.error||r.msg||''));
+  if(r.ok){api('/api/recent',{title:u.split('/').pop().slice(0,80),type:'LINK',poster:''})}
+}
 async function ctl(action,value){const r=await api('/api/control',{action,value:value||0});toast(r.ok?'ok':(r.error||'error'));refresh()}
 async function key(k){api('/api/roku/key',{key:k}).then(()=>toast(k))}
 async function app(id){api('/api/roku/app',{id}).then(()=>toast('app '+id))}
@@ -499,17 +639,12 @@ function renderItems(items){
   const box=$('#res');VISTOS=items;
   if(!items.length){box.innerHTML='<p class="hint">Nada por aquí. Prueba con el título en español.</p>';return}
   box.innerHTML=items.map((it,i)=>{
-    const chips=(it.offers||[]).map(o=>{
-      const cls=(o.type==='FREE'||o.type==='ADS')?'chip free':'chip paid';
-      const dis=o.app?'':' disabled';
-      const act=o.app?` onclick="abrir('${o.app}',${i})"`:'';
-      const tag=(o.type==='ADS'||o.type==='FREE')?' · gratis':'';
-      return `<button class="${cls}"${dis}${act}>${esc(o.provider)}${tag}</button>`}).join('');
+    const chips=chipsHTML(it.offers,i);
     const star=FAVS.includes(it.title);
     return `<div class="it">${it.poster?`<img loading="lazy" src="${esc(it.poster)}" alt="">`:''}
-      <div class="meta"><div class="ti">${esc(it.title)} <button class="star${star?' on':''}" onclick="fav(${i})" aria-label="mi lista">${star?'★':'☆'}</button></div>
+      <div class="meta"><div class="ti" onclick="detalle(${i})">${esc(it.title)} <button class="star${star?' on':''}" onclick="event.stopPropagation();fav(${i})" aria-label="mi lista">${star?'★':'☆'}</button></div>
       <div class="yr">${it.year||''} · ${it.type==='SHOW'?'serie':'película'}</div>
-      <div>${chips||'<span class="hint" style="padding:0">sin ofertas en México</span>'}</div>
+      <div>${chips}</div>
       <div><button class="chip" onclick="buscarTV(${esc(JSON.stringify(it.title))})">🔎 buscar en la tele</button></div>
       </div></div>`}).join('');
 }
@@ -530,7 +665,46 @@ async function loadFavs(){
   const box=$('#miLista');
   if(!box)return;
   if(!FAVS.length){box.innerHTML='<span class="hint" style="padding:0">todavía nada — toca la ☆ de un título</span>';return}
-  box.innerHTML=(r.items||[]).map(f=>`<button class="chip" onclick="sugerir(${esc(JSON.stringify(f.title))})">★ ${esc(f.title)}</button>`).join('');
+  box.innerHTML=(r.items||[]).map(f=>{
+    const ya=f.free&&f.where;
+    return `<button class="chip${ya?' free':''}" onclick="sugerir(${esc(JSON.stringify(f.title))})">★ ${esc(f.title)}${ya?' · gratis en '+esc(f.where):''}</button>`}).join('');
+}
+async function checaFavs(){
+  toast('revisando mi lista…');
+  const r=await api('/api/favs/check',{});
+  const libres=(r.items||[]).filter(f=>f.free);
+  toast(libres.length?(libres.length+' ya se puede(n) ver gratis'):'ninguno gratis todavía');
+  loadFavs();
+}
+async function detalle(i){
+  const it=VISTOS[i];if(!it)return;
+  const sh=$('#sheet');
+  sh.className='on';
+  sh.innerHTML=`<button class="x" onclick="cerrar()">×</button>
+    <div class="top">${it.poster?`<img src="${esc(it.poster)}" alt="">`:''}
+      <div><h3>${esc(it.title)}</h3>
+      <div class="yr" style="color:var(--muted);font-size:13px">${it.year||''} · ${it.type==='SHOW'?'serie':'película'}</div>
+      <div id="shchips" style="margin-top:8px">${chipsHTML(it.offers,i)}</div></div></div>
+    <p class="ov" id="shov">${esc(it.overview||'')}</p>
+    <div class="row"><button class="b" onclick="fav(${i})">${FAVS.includes(it.title)?'★ Quitar':'☆ Mi lista'}</button>
+      <button class="b" onclick="buscarTV(${esc(JSON.stringify(it.title))})">🔎 buscar en la tele</button></div>`;
+  if(!it.overview){
+    const r=await api('/api/title?t='+encodeURIComponent(it.title));
+    const d=r.item||{};
+    if(d.overview){$('#shov').textContent=d.overview;it.overview=d.overview}
+    if(d.offers&&d.offers.length){$('#shchips').innerHTML=chipsHTML(d.offers,i)}
+    if(d.poster&&!it.poster){it.poster=d.poster}
+  }
+}
+function cerrar(){const sh=$('#sheet');sh.className='';}
+function chipsHTML(offers,i){
+  return (offers||[]).map(o=>{
+    const cls=(o.type==='FREE'||o.type==='ADS')?'chip free':'chip paid';
+    const dis=o.app?'':' disabled';
+    const act=o.app?` onclick="abrir('${o.app}',${i})"`:'';
+    const tag=(o.type==='ADS'||o.type==='FREE')?' · gratis':'';
+    return `<button class="${cls}"${dis}${act}>${esc(o.provider)}${tag}</button>`}).join('')
+    || '<span class="hint" style="padding:0">sin ofertas en México</span>';
 }
 async function fav(i){
   const it=VISTOS[i];if(!it)return;
@@ -661,6 +835,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/favs":
             self._json({"ok": True, "items": store()["favs"]})
             return
+        if path == "/api/probe":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            u = (qs.get("u", [""])[0] or "").strip()
+            r = (qs.get("r", [""])[0] or "").strip()
+            self._json(probe(u, r) if u else {"ok": False, "error": "falta u"})
+            return
+        if path == "/api/title":
+            t = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("t", [""])[0]
+            if not t.strip():
+                self._json({"ok": False, "error": "falta el titulo"})
+                return
+            self._json({"ok": True, "item": guide.availability(t)})
+            return
         if path == "/api/recent":
             self._json({"ok": True, "items": store()["recent"]})
             return
@@ -759,9 +946,31 @@ class Handler(BaseHTTPRequestHandler):
             data = fav_toggle(body)
             self._json({"ok": True, "items": data["favs"]})
             return
+        if path == "/api/favs/check":
+            data = favs_check()
+            self._json({"ok": True, "items": data["favs"]})
+            return
         if path == "/api/recent":
             data = recent_add(body)
             self._json({"ok": True, "items": data["recent"]})
+            return
+        if path == "/api/castlink":
+            link = (body.get("url") or "").strip()
+            if not link:
+                self._json({"ok": False, "error": "pega un enlace primero"})
+                return
+            ref = (body.get("referer") or "").strip()
+            ua = (body.get("ua") or "").strip()
+            title = (body.get("title") or "enlace").strip()[:90]
+            info = probe(link, ref, ua)
+            if not info.get("ok"):
+                self._json({"ok": False, "error": "no pude abrir el enlace: " + (info.get("error") or "?")})
+                return
+            ctype = guess_type(link)
+            ok, msg = cast_play(proxied(link, ref, ua), ctype, title)
+            if ok:
+                subprocess.run([str(ROKU), "launch", chromecast_input()], capture_output=True, timeout=15)
+            self._json({"ok": ok, "msg": msg, "type": ctype, "probe": info})
             return
         if path == "/api/roku/search":
             q = urllib.parse.quote((body.get("q") or "").strip(), safe="")
