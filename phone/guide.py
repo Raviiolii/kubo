@@ -14,6 +14,7 @@ búsquedas de "dónde ver"). Kubo no aloja nada: manda a la app oficial.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import urllib.request
 from functools import lru_cache
@@ -91,17 +92,21 @@ PROVIDERS = [
 ]
 
 BY_PROVIDER = """
-query B($c: Country!, $l: Language!, $n: Int!, $p: [String!]) {
-  popularTitles(country: $c, first: $n, sortBy: POPULAR, filter: {packages: $p}) {
+query B($c: Country!, $l: Language!, $l2: Language!, $n: Int!, $o: Int!, $p: [String!]) {
+  popularTitles(country: $c, first: $n, offset: $o, sortBy: POPULAR, filter: {packages: $p}) {
+    totalCount
     edges {
       node {
         objectType
         content(country: $c, language: $l) {
           title
-          originalReleaseYear
+          originalYear: originalReleaseYear
+          originalTitle
           shortDescription
           posterUrl
+          externalIds { imdbId tmdbId }
         }
+        en: content(country: $c, language: $l2) { title }
         offers(country: $c, platform: WEB) {
           monetizationType
           standardWebURL
@@ -114,17 +119,20 @@ query B($c: Country!, $l: Language!, $n: Int!, $p: [String!]) {
 """
 
 POPULAR_QUERY = """
-query P($c: Country!, $l: Language!, $n: Int!) {
+query P($c: Country!, $l: Language!, $l2: Language!, $n: Int!) {
   popularTitles(country: $c, first: $n, sortBy: POPULAR) {
     edges {
       node {
         objectType
         content(country: $c, language: $l) {
           title
-          originalReleaseYear
+          originalYear: originalReleaseYear
+          originalTitle
           shortDescription
           posterUrl
+          externalIds { imdbId tmdbId }
         }
+        en: content(country: $c, language: $l2) { title }
         offers(country: $c, platform: WEB) {
           monetizationType
           standardWebURL
@@ -137,17 +145,20 @@ query P($c: Country!, $l: Language!, $n: Int!) {
 """
 
 QUERY = """
-query S($c: Country!, $l: Language!, $q: String!, $n: Int!) {
+query S($c: Country!, $l: Language!, $l2: Language!, $q: String!, $n: Int!) {
   popularTitles(country: $c, first: $n, filter: {searchQuery: $q}) {
     edges {
       node {
         objectType
         content(country: $c, language: $l) {
           title
-          originalReleaseYear
+          originalYear: originalReleaseYear
+          originalTitle
           shortDescription
           posterUrl
+          externalIds { imdbId tmdbId }
         }
+        en: content(country: $c, language: $l2) { title }
         offers(country: $c, platform: WEB) {
           monetizationType
           standardWebURL
@@ -209,6 +220,19 @@ def label(name: str) -> str:
     return clean
 
 
+PROMO = re.compile(
+    r"(¿Buscas películas y series gratis.*?(Google|google)|Ver\s*.?cineo[^.]*?Google)", re.S
+)
+INVISIBLE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
+
+
+def clean(t: str) -> str:
+    """JustWatch mete publicidad de 'vercineo' en algunas sinopsis."""
+    t = INVISIBLE.sub("", t or "")
+    t = PROMO.sub(" ", t)
+    return " ".join(t.split())
+
+
 def poster(url: str | None) -> str:
     """JustWatch devuelve una plantilla: /poster/ID/{profile}/slug.{format}"""
     if not url:
@@ -252,7 +276,7 @@ def offerings(offers: list[dict]) -> list[dict]:
 
 @lru_cache(maxsize=64)
 def _search_cached(q: str, n: int) -> tuple:
-    data = _post({"query": QUERY, "variables": {"c": "MX", "l": "es", "q": q, "n": n}})
+    data = _post({"query": QUERY, "variables": {"c": "MX", "l": "es", "l2": "en", "q": q, "n": n}})
     edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
     return _shape(edges)
 
@@ -260,7 +284,7 @@ def _search_cached(q: str, n: int) -> tuple:
 @lru_cache(maxsize=4)
 def popular(n: int = 24) -> tuple:
     """Lo más visto en México, de todas las plataformas."""
-    data = _post({"query": POPULAR_QUERY, "variables": {"c": "MX", "l": "es", "n": n}})
+    data = _post({"query": POPULAR_QUERY, "variables": {"c": "MX", "l": "es", "l2": "en", "n": n}})
     edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
     return _shape(edges)
 
@@ -274,12 +298,16 @@ def _shape(edges: list[dict]) -> tuple:
         if not title:
             continue
         offs = offerings(node.get("offers"))
+        ext = content.get("externalIds") or {}
         out.append(
             {
                 "title": title,
-                "year": content.get("originalReleaseYear"),
+                "en": " ".join(((node.get("en") or {}).get("title") or content.get("originalTitle") or title).split()),
+                "imdb": ext.get("imdbId") or "",
+                "tmdb": ext.get("tmdbId") or "",
+                "year": content.get("originalYear"),
                 "type": node.get("objectType"),
-                "overview": (content.get("shortDescription") or "")[:220],
+                "overview": clean(content.get("shortDescription") or "")[:220],
                 "poster": poster(content.get("posterUrl")),
                 "offers": offs,
                 "free": any(o["type"] in ("FREE", "ADS") for o in offs),
@@ -304,7 +332,7 @@ def search(q: str, n: int = 12, fresh: bool = False) -> list[dict]:
 
 def _search_live(q: str, n: int) -> list[dict]:
     try:
-        data = _post({"query": QUERY, "variables": {"c": "MX", "l": "es", "q": q, "n": n}})
+        data = _post({"query": QUERY, "variables": {"c": "MX", "l": "es", "l2": "en", "q": q, "n": n}})
     except Exception:  # noqa: BLE001
         return []
     edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
@@ -351,7 +379,7 @@ def trending(n: int = 24) -> list[dict]:
 
 @lru_cache(maxsize=32)
 def _provider_cached(short: str, n: int) -> tuple:
-    data = _post({"query": BY_PROVIDER, "variables": {"c": "MX", "l": "es", "n": n, "p": [short]}})
+    data = _post({"query": BY_PROVIDER, "variables": {"c": "MX", "l": "es", "l2": "en", "n": n, "o": 0, "p": [short]}})
     edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
     return _shape(edges)
 
@@ -365,6 +393,66 @@ def by_provider(short: str, n: int = 24) -> list[dict]:
         return [x for x in _provider_cached(short, n) if x["offers"]]
     except Exception:  # noqa: BLE001
         return []
+
+
+BROWSE = """
+query B($c: Country!, $l: Language!, $l2: Language!, $n: Int!, $o: Int!, $p: [String!], $q: String) {
+  popularTitles(country: $c, first: $n, offset: $o, sortBy: POPULAR, filter: {packages: $p, searchQuery: $q}) {
+    totalCount
+    edges {
+      node {
+        objectType
+        content(country: $c, language: $l) {
+          title
+          originalYear: originalReleaseYear
+          originalTitle
+          shortDescription
+          posterUrl
+          externalIds { imdbId tmdbId }
+        }
+        en: content(country: $c, language: $l2) { title }
+        offers(country: $c, platform: WEB) {
+          monetizationType
+          standardWebURL
+          package { clearName }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+@lru_cache(maxsize=256)
+def _browse_cached(short: str, offset: int, n: int, q: str) -> tuple:
+    data = _post(
+        {
+            "query": BROWSE,
+            "variables": {
+                "c": "MX",
+                "l": "es",
+                "l2": "en",
+                "n": n,
+                "o": offset,
+                "p": [short],
+                "q": q or None,
+            },
+        }
+    )
+    block = ((data.get("data") or {}).get("popularTitles") or {})
+    return block.get("totalCount") or 0, _shape(block.get("edges") or [])
+
+
+def browse(short: str, offset: int = 0, n: int = 42, q: str = "") -> dict:
+    """El catálogo completo de una plataforma, por páginas (para la app)."""
+    known = {p[0] for p in PROVIDERS}
+    if short not in known:
+        return {"items": [], "total": 0, "offset": offset}
+    try:
+        total, items = _browse_cached(short, max(0, offset), max(1, min(60, n)), (q or "").strip().lower())
+    except Exception:  # noqa: BLE001
+        return {"items": [], "total": 0, "offset": offset, "error": "sin datos"}
+    return {"items": list(items), "total": total, "offset": offset}
 
 
 def provider_list() -> list[dict]:
