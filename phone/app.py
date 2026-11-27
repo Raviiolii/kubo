@@ -42,6 +42,9 @@ PLUTO_WANTED = ("novela", "series", "cine", "mexic", "drama", "comedia", "retro"
 LOCK = threading.Lock()
 CAST = None
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import guide  # noqa: E402  (buscador unificado, vive junto a este archivo)
+
 
 # ---------------------------------------------------------------- cast ----
 def cast_device(wait: float = 12.0):
@@ -114,6 +117,22 @@ def roku(path: str) -> bool:
             return 200 <= r.status < 300
     except Exception:  # noqa: BLE001
         return False
+
+
+def roku_apps() -> list[dict]:
+    """Las apps que de verdad están instaladas en la tele."""
+    import re
+
+    try:
+        with urllib.request.urlopen(f"http://{ROKU_IP}:8060/query/apps", timeout=5) as r:
+            body = r.read().decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001
+        return []
+    apps = []
+    for m in re.finditer(r'<app id="([^"]+)"[^>]*>([^<]+)</app>', body):
+        name = m.group(2).replace("&amp;", "&").replace("&#39;", "'").strip()
+        apps.append({"id": m.group(1), "name": name})
+    return apps
 
 
 def tv_input() -> str:
@@ -262,9 +281,33 @@ nav a.on{color:var(--txt);background:#131a28}
 nav .ico{display:block;font-size:18px;line-height:1.2}
 #toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%) translateY(20px);background:#1b2436;border:1px solid var(--line);color:var(--txt);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:50}
 #toast.on{opacity:1;transform:translateX(-50%)}
+input.q{width:100%;background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:12px;padding:13px 14px;font-size:16px;outline:none}
+input.q:focus{border-color:var(--accent)}
+.hint{color:var(--muted);font-size:14px;padding:10px 2px}
+.it{display:flex;gap:11px;padding:11px 0;border-bottom:1px solid var(--line)}
+.it img{width:58px;height:86px;border-radius:9px;object-fit:cover;background:#111;flex:none}
+.it .meta{min-width:0;flex:1}
+.it .ti{font-size:15px;font-weight:600;line-height:1.25;margin-bottom:2px}
+.it .yr{font-size:12px;color:var(--muted);margin-bottom:7px}
+.chip{display:inline-block;border:1px solid var(--line);background:#131a28;color:var(--txt);border-radius:999px;padding:6px 11px;font-size:12px;margin:0 6px 6px 0}
+.chip.free{border-color:#2fdc8a55;background:#0e2a1e;color:#8ff0bd}
+.chip.paid{border-color:#6d8cff33}
+.chip:disabled{opacity:.45}
 </style></head><body>
 <header><div class="logo">K</div><h1>Kubo</h1>
 <div id="status"><span id="dot" class="dot"></span><span id="statxt">…</span></div></header>
+
+<section id="s-buscar" class="on">
+  <h2>Dónde verlo</h2>
+  <input id="q" class="q" type="search" enterkeyhint="search" placeholder="película o serie en español…"
+    onkeydown="if(event.key==='Enter'){this.blur();buscar()}">
+  <div class="row" style="margin-top:9px">
+    <button class="b pri" onclick="buscar()">Buscar</button>
+    <button class="b" onclick="sugerir('novelas')">Novelas</button>
+    <button class="b" onclick="sugerir('películas')">Películas</button>
+  </div>
+  <div id="res" style="margin-top:6px"><p class="hint">cargando lo más visto en México…</p></div>
+</section>
 
 <section id="s-tv" class="on">
   <h2>Ahora en la tele</h2>
@@ -276,7 +319,8 @@ nav .ico{display:block;font-size:18px;line-height:1.2}
   </div>
   <h2>Volumen</h2>
   <input id="vol" type="range" min="0" max="100" value="100" onchange="ctl('vol',this.value/100)">
-  <h2 style="margin-top:18px">Catálogo</h2>
+  <h2 style="margin-top:18px">Catálogo gratis</h2>
+  <div class="row" id="gratisApps" style="margin-bottom:12px"></div>
   <div id="cat" class="grid"></div>
 </section>
 
@@ -331,7 +375,8 @@ nav .ico{display:block;font-size:18px;line-height:1.2}
 </section>
 
 <nav>
-  <a class="on" data-s="tv" onclick="tab(this)"><span class="ico">📺</span>Tele</a>
+  <a class="on" data-s="buscar" onclick="tab(this)"><span class="ico">🔎</span>Buscar</a>
+  <a data-s="tv" onclick="tab(this)"><span class="ico">📺</span>Tele</a>
   <a data-s="roku" onclick="tab(this)"><span class="ico">🎛️</span>Roku</a>
   <a data-s="kodi" onclick="tab(this)"><span class="ico">🅺</span>Kodi</a>
 </nav>
@@ -349,8 +394,48 @@ async function inp(n){api('/api/roku/input',{input:n}).then(()=>toast('HDMI '+n)
 async function kodi(method,action){api('/api/kodi',{method,params:{action}}).then(r=>toast(r.ok?'kodi ok':'kodi error'))}
 async function sendtv(){toast('mandando…');const r=await api('/api/kodi/totv',{});toast(r.ok?'en la tele':'falló: '+(r.error||''))}
 async function play(item){toast('enviando…');const r=await api('/api/cast',{url:item.url,ctype:item.ctype,title:item.title});toast(r.ok?'reproduciendo':'falló: '+(r.error||''));refresh()}
-async function load(){const c=await api('/api/catalog');const g=$('#cat');g.innerHTML='';
-  c.items.forEach(it=>{const b=document.createElement('button');b.className='card';
+
+// -------------------------------------------------- dónde verlo (buscador) --
+let buscando=null;
+function sugerir(t){$('#q').value=t;buscar()}
+function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function renderItems(items){
+  const box=$('#res');
+  if(!items.length){box.innerHTML='<p class="hint">Nada por aquí. Prueba con el título en español.</p>';return}
+  box.innerHTML=items.map(it=>{
+    const chips=(it.offers||[]).map(o=>{
+      const cls=(o.type==='FREE'||o.type==='ADS')?'chip free':'chip paid';
+      const dis=o.app?'':' disabled';
+      const act=o.app?` onclick="abrir('${o.app}')"`:'';
+      const tag=(o.type==='ADS'||o.type==='FREE')?' · gratis':'';
+      return `<button class="${cls}"${dis}${act}>${esc(o.provider)}${tag}</button>`}).join('');
+    const tv=`<button class="chip" onclick="buscarTV(${esc(JSON.stringify(it.title))})">🔎 buscar en la tele</button>`;
+    return `<div class="it">${it.poster?`<img loading="lazy" src="${esc(it.poster)}" alt="">`:''}
+      <div class="meta"><div class="ti">${esc(it.title)}</div>
+      <div class="yr">${it.year||''} · ${it.type==='SHOW'?'serie':'película'}</div>
+      <div>${chips||'<span class="hint" style="padding:0">sin ofertas en México</span>'}</div>
+      <div>${tv}</div></div></div>`}).join('');
+}
+async function buscar(){
+  const q=$('#q').value.trim();const box=$('#res');
+  if(q.length<2){popular();return}
+  if(buscando){buscando.abort()}
+  box.innerHTML='<p class="hint">buscando “'+esc(q)+'”…</p>';
+  const ctl=new AbortController();buscando=ctl;
+  let r={};
+  try{const res=await fetch('/api/search?q='+encodeURIComponent(q),{signal:ctl.signal});r=await res.json()}
+  catch(e){if(e.name!=='AbortError')box.innerHTML='<p class="hint">sin conexión con el buscador.</p>';return}
+  buscando=null;renderItems(r.items||[]);
+}
+async function popular(){
+  const box=$('#res');box.innerHTML='<p class="hint">cargando lo más visto en México…</p>';
+  const r=await api('/api/popular');
+  renderItems(r.items||[]);
+}
+async function abrir(id){toast('abriendo…');const r=await api('/api/roku/app',{id});toast(r.ok?'abriendo app':'no pude abrirla')}
+async function buscarTV(titulo){toast('buscando en la tele…');const r=await api('/api/roku/search',{q:titulo});toast(r.ok?'búsqueda en la tele':'la tele no respondió')}
+// ---------------------------------------------------------------- resto ----
+async function load(){const c=await api('/api/catalog');const g=$('#cat');if(!g)return;g.innerHTML='';  c.items.forEach(it=>{const b=document.createElement('button');b.className='card';
     b.innerHTML=(it.poster?`<img loading="lazy" src="${it.poster}" alt="">`:'')+
       `<div class="t">${it.title}</div><span class="badge">${it.kind}</span>`;
     b.onclick=()=>play(it);g.appendChild(b)})}
@@ -358,7 +443,12 @@ async function refresh(){const s=await api('/api/state');
   $('#dot').className='dot'+(s.dongle&&s.dongle.online?'':' off');
   $('#statxt').textContent=(s.dongle&&s.dongle.online?'tele conectada':'tele apagada')+'<br>'+s.tv.input;
   $('#now').textContent=(s.dongle&&s.dongle.media&&s.dongle.media.title)||(s.dongle&&s.dongle.media&&s.dongle.media.state)||'nada reproduciéndose'}
-load();refresh();setInterval(refresh,8000);
+const GRATIS=['Pluto','Tubi','ViX','Roku Channel','Canela'];
+async function loadApps(){const r=await api('/api/apps');const box=$('#gratisApps');if(!box)return;
+  const apps=(r.apps||[]).filter(a=>GRATIS.some(n=>a.name.toLowerCase().includes(n.toLowerCase())));
+  box.innerHTML='';apps.forEach(a=>{const b=document.createElement('button');b.className='b';
+    b.textContent=a.name.split(' - ')[0];b.onclick=()=>{api('/api/roku/app',{id:a.id}).then(()=>toast(a.name))};box.appendChild(b)})}
+popular();loadApps();load();refresh();setInterval(refresh,8000);
 </script></body></html>
 """
 
@@ -442,8 +532,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/catalog":
             self._json({"items": catalog()})
             return
+        if path == "/api/search":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("q", [""])[0]
+            items = guide.search(q)
+            self._json({"ok": True, "query": q, "items": items})
+            return
+        if path == "/api/popular":
+            self._json({"ok": True, "items": guide.trending(24)})
+            return
+        if path == "/api/apps":
+            self._json({"ok": True, "apps": roku_apps()})
+            return
         if path == "/api/state":
-            cast = cast_device(wait=6)
+            cast = cast_device(wait=3)
             media = {"state": None, "title": None}
             online = False
             if cast is not None:
@@ -475,6 +576,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/roku/app":
             self._json({"ok": roku(f"/launch/{body.get('id', '')}")})
+            return
+        if path == "/api/roku/search":
+            q = urllib.parse.quote((body.get("q") or "").strip(), safe="")
+            ok = roku(f"/search/browse?type=movie&q={q}&launch=true")
+            time.sleep(0.4)
+            ok = roku(f"/search/browse?type=tvshow&q={q}&launch=true") or ok
+            self._json({"ok": ok, "q": body.get("q")})
             return
         if path == "/api/roku/input":
             self._json({"ok": roku(f"/launch/tvinput.hdmi{int(body.get('input', 1))}")})

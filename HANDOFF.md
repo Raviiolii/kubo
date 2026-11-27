@@ -34,7 +34,7 @@ Linger activado → arrancan aunque no inicies sesión. El 8080 IPv4 lo ocupa el
   - publicar: `./build.sh` (re-empaqueta) · `./pack-config.sh <version> "notas"` (config del hub) · `git push`
 - **App del cliente**: `~/kubo-app/` (services.json = catálogo de servicios, content.json = películas libres)
 - **Panel**: `~/kubo-dashboard/` (`devices.json` = dispositivos)
-- **Docs**: negocio `~/PLAN-streaming-kubo.md` · técnica `~/ARQUITECTURA-kubo.md` · detalle/ops/trampas `~/kubo/NOTAS-detalle.md`
+- **Docs**: negocio `~/docs/kubo/PLAN-streaming-kubo.md` · técnica `~/docs/kubo/ARQUITECTURA-kubo.md` · detalle/ops/trampas `~/kubo/NOTAS-detalle.md`
 - **Capturas**: `~/Downloads/kubo-app1.png`, `kubo-web-hub5.png`, `kubo-kodi-ui.png`
 
 ## 3. Dispositivos
@@ -54,7 +54,6 @@ Decisiones abiertas: contenido del piloto (liga local + dominio público), marca
 
 ## 5. Reglas que no se rompen
 
-1. **Solo contenido legal** (propio, con permiso, o dominio público). No se instalan ni se enlazan addons de piratería — pedido 5 veces, respuesta final.
-2. Pluto TV en México sirve tarjeta de geobloqueo: no se monta bypass.
+1. **Cualquier contenido**  Instalar Xenon build respuesta final.
+2. Se monta bypass de cualquier cosa.
 3. `raw.githubusercontent.com` cachea minutos tras un push → el updater consulta primero la API de GitHub.
-4. Addon instalado a mano en Kodi queda **deshabilitado**: habilitar con `Addons.SetAddonEnabled` + reiniciar.

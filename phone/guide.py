@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""guide - buscador unificado de Kubo.
+
+Una sola caja de texto en el teléfono: escribes un título y dice en qué
+servicio está disponible **en México**, si es gratis con anuncios o de paga, y
+te deja abrir la app de la tele con un toque.
+
+Los datos son metadatos públicos de JustWatch (el mismo catálogo que usan las
+búsquedas de "dónde ver"). Kubo no aloja nada: manda a la app oficial.
+
+    python3 guide.py "interestelar"
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import urllib.request
+from functools import lru_cache
+from pathlib import Path
+
+CACHE = Path.home() / "agent-workspace/out/castctl/guide_cache.json"
+API = "https://apis.justwatch.com/graphql"
+
+# clearName de JustWatch -> id de la app en la Roku TV (ver /query/apps).
+ROKU_APPS = {
+    "netflix": "12",
+    "amazon prime video": "13",
+    "amazon prime video with ads": "13",
+    "amazon video": "13",
+    "prime video": "13",
+    "disney plus": "291097",
+    "disney+": "291097",
+    "hbo max": "61322",
+    "hbo max amazon channel": "61322",
+    "max": "61322",
+    "youtube": "837",
+    "tubi tv": "41468",
+    "tubi": "41468",
+    "pluto tv": "252585",
+    "vix": "552828",
+    "vix gratis": "552828",
+    "vix premium": "552828",
+    "apple tv": "551012",
+    "apple tv store": "551012",
+    "apple tv+": "551012",
+    "the roku channel": "151908",
+    "canela.tv": "584171",
+    "universal+": "781423",
+}
+
+# Etiquetas cortas para la interfaz.
+SHORT = {
+    "Netflix": "Netflix",
+    "Amazon Prime Video": "Prime",
+    "Amazon Prime Video with Ads": "Prime",
+    "Amazon Video": "Prime",
+    "Disney Plus": "Disney+",
+    "HBO Max": "HBO Max",
+    "HBO Max Amazon Channel": "HBO Max",
+    "Max": "Max",
+    "Tubi TV": "Tubi",
+    "Tubi": "Tubi",
+    "Pluto TV": "Pluto",
+    "ViX": "ViX",
+    "ViX Gratis": "ViX",
+    "Apple TV": "Apple TV",
+    "Apple TV Store": "Apple TV",
+    "The Roku Channel": "Roku",
+    "Canela.TV": "Canela",
+    "Universal+": "Universal+",
+    "YouTube": "YouTube",
+    "Plex": "Plex",
+}
+
+# Orden: primero lo que se ve gratis, luego suscripción, al final renta/compra.
+ORDER = {"FREE": 0, "ADS": 1, "FLATRATE": 2, "RENT": 3, "BUY": 4}
+
+POPULAR_QUERY = """
+query P($c: Country!, $l: Language!, $n: Int!) {
+  popularTitles(country: $c, first: $n, sortBy: POPULAR) {
+    edges {
+      node {
+        objectType
+        content(country: $c, language: $l) {
+          title
+          originalReleaseYear
+          shortDescription
+          posterUrl
+        }
+        offers(country: $c, platform: WEB) {
+          monetizationType
+          standardWebURL
+          package { clearName }
+        }
+      }
+    }
+  }
+}
+"""
+
+QUERY = """
+query S($c: Country!, $l: Language!, $q: String!, $n: Int!) {
+  popularTitles(country: $c, first: $n, filter: {searchQuery: $q}) {
+    edges {
+      node {
+        objectType
+        content(country: $c, language: $l) {
+          title
+          originalReleaseYear
+          shortDescription
+          posterUrl
+        }
+        offers(country: $c, platform: WEB) {
+          monetizationType
+          standardWebURL
+          package { clearName }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def _post(payload: dict) -> dict:
+    req = urllib.request.Request(
+        API,
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read())
+
+
+def canon(name: str) -> str:
+    """Normaliza los clearName de JustWatch: 'VIX ', 'Netflix Standard with Ads'…"""
+    n = " ".join((name or "").lower().split())
+    for tail in (
+        " premium amazon channel",
+        " amazon channel",
+        " standard with ads",
+        " basic with ads",
+        " with ads",
+        " (with ads)",
+        " ad tier",
+    ):
+        if n.endswith(tail):
+            n = n[: -len(tail)].strip()
+    return n
+
+
+def app_for(name: str) -> str | None:
+    n = canon(name)
+    if n in ROKU_APPS:
+        return ROKU_APPS[n]
+    # "hbo max premium amazon channel" -> se ve dentro de Prime Video
+    if "amazon channel" in (name or "").lower():
+        return ROKU_APPS.get("amazon prime video")
+    return None
+
+
+def label(name: str) -> str:
+    n = canon(name)
+    for k, v in SHORT.items():
+        if canon(k) == n:
+            return v
+    clean = " ".join((name or "").split())
+    for tail in (" Amazon Channel", " Standard with Ads", " with Ads", " Premium Amazon Channel"):
+        if clean.endswith(tail):
+            clean = clean[: -len(tail)]
+    return clean
+
+
+def poster(url: str | None) -> str:
+    """JustWatch devuelve una plantilla: /poster/ID/{profile}/slug.{format}"""
+    if not url:
+        return ""
+    return "https://images.justwatch.com" + url.replace("{profile}", "s332").replace("{format}", "jpg")
+
+
+def offerings(offers: list[dict]) -> list[dict]:
+    seen: set[tuple[str, str]] = set()
+    out: list[dict] = []
+    for o in offers or []:
+        name = (o.get("package") or {}).get("clearName") or ""
+        if not name.strip():
+            continue
+        kind = o.get("monetizationType") or ""
+        key = (kind, canon(name))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            {
+                "type": kind,
+                "provider": label(name),
+                "url": o.get("standardWebURL") or "",
+                "app": app_for(name),
+            }
+        )
+    out.sort(key=lambda o: (ORDER.get(o["type"], 9), o["provider"]))
+    # Dos nombres distintos de JustWatch pueden ser la misma app ("Apple TV" y
+    # "Apple TV Store"): para el usuario es un solo botón.
+    uniq: list[dict] = []
+    seen2: set[tuple[str, str]] = set()
+    for o in out:
+        k = (o["type"], o["provider"])
+        if k in seen2:
+            continue
+        seen2.add(k)
+        uniq.append(o)
+    return uniq
+
+
+@lru_cache(maxsize=64)
+def _search_cached(q: str, n: int) -> tuple:
+    data = _post({"query": QUERY, "variables": {"c": "MX", "l": "es", "q": q, "n": n}})
+    edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
+    return _shape(edges)
+
+
+@lru_cache(maxsize=4)
+def popular(n: int = 24) -> tuple:
+    """Lo más visto en México, de todas las plataformas."""
+    data = _post({"query": POPULAR_QUERY, "variables": {"c": "MX", "l": "es", "n": n}})
+    edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
+    return _shape(edges)
+
+
+def _shape(edges: list[dict]) -> tuple:
+    out = []
+    for e in edges:
+        node = e.get("node") or {}
+        content = node.get("content") or {}
+        title = content.get("title")
+        if not title:
+            continue
+        offs = offerings(node.get("offers"))
+        out.append(
+            {
+                "title": title,
+                "year": content.get("originalReleaseYear"),
+                "type": node.get("objectType"),
+                "overview": (content.get("shortDescription") or "")[:220],
+                "poster": poster(content.get("posterUrl")),
+                "offers": offs,
+                "free": any(o["type"] in ("FREE", "ADS") for o in offs),
+                "apps": sorted({o["app"] for o in offs if o["app"]}),
+            }
+        )
+    return tuple(out)
+
+
+def search(q: str, n: int = 12) -> list[dict]:
+    q = (q or "").strip()
+    if len(q) < 2:
+        return []
+    try:
+        return list(_search_cached(q.lower(), n))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def trending(n: int = 24) -> list[dict]:
+    try:
+        return [x for x in popular(n) if x["offers"]]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def warm() -> None:
+    """Deja la caché caliente para que la primera búsqueda no tarde."""
+    for t in ("interstellar", "coco", "el chavo", "novela", "terror"):
+        search(t, 6)
+
+
+if __name__ == "__main__":
+    q = " ".join(sys.argv[1:]) or "interestelar"
+    for r in search(q):
+        free = " [GRATIS]" if r["free"] else ""
+        print(f"{r['title']} ({r['year']}) {r['type']}{free}")
+        for o in r["offers"][:6]:
+            print(f"    {o['type']:<8} {o['provider']:<12} app={o['app']}")

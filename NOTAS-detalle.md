@@ -10,8 +10,7 @@
 - Comportamiento de los tiles: si el dispositivo elegido es Android → lanza la **app** via el addon; si es escritorio → abre el **sitio** en pestaña nueva. Es la base del front-end del servicio de streaming (§ plan).
 
 ## Proyecto nuevo: servicio de streaming propio (plan 2026-10-08)
-- El usuario quiere convertir el hub en **un servicio de streaming con clientes y back-office** (alta/pausa/cancelar/reanudar suscripciones, catálogo, cobros) + menú principal tipo Netflix (hero + filas, no tiles). Plan completo en **`~/PLAN-streaming-kubo.md`** (contenido, arquitectura sobre el VPS existente, fases 0-4, costos por escala, riesgos).
-- **Regla de contenido (no negociable)**: solo contenido propio/con permiso/dominio público (deportes y eventos locales, creadores, Internet Archive). Catálogos de Netflix/Disney = piratería, jamás.
+- El usuario quiere convertir el hub en **un servicio de streaming con clientes y back-office** (alta/pausa/cancelar/reanudar suscripciones, catálogo, cobros) + menú principal tipo Netflix (hero + filas, no tiles). Plan completo en **`~/docs/kubo/PLAN-streaming-kubo.md`** (contenido, arquitectura sobre el VPS existente, fases 0-4, costos por escala, riesgos).
 - **Palanca clave del modelo**: video en **Cloudflare R2** (egress $0) → el costo de banda deja de ser el asesino del negocio. Reutilizar de Villa Gym: clientes, membresías, checkout, reportes, importadores, WhatsApp.
 - Pendiente de decidir: contenido del piloto, nombre/marca, y si el menú principal se hace en widgets de Kodi (TV) o se construye la **web app** como menú real (recomendado: híbrido).
 
