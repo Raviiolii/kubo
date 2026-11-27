@@ -706,11 +706,14 @@ new IntersectionObserver(e=>{if(e[0].isIntersecting&&CAT.svc&&$('#cat').classNam
 let PLAYABLE={};
 function key(it){return it.imdb||it.en||it.title}
 async function marcar(list){
-  const pend=list.filter(it=>!(key(it) in PLAYABLE)).slice(0,26);
+  const pend=list.filter(it=>!(key(it) in PLAYABLE));
   if(!pend.length){repintar();return}
-  const r=await api('/api/avail',{items:pend.map(it=>({imdb:it.imdb||'',en:it.en||it.title,kind:it.type==='SHOW'?'show':'movie'}))});
-  Object.assign(PLAYABLE,r.have||{});
-  repintar();
+  for(let i=0;i<pend.length;i+=26){
+    const chunk=pend.slice(i,i+26);
+    const r=await api('/api/avail',{items:chunk.map(it=>({imdb:it.imdb||'',en:it.en||it.title,kind:it.type==='SHOW'?'show':'movie'}))});
+    Object.assign(PLAYABLE,r.have||{});
+    repintar();
+  }
 }
 function repintar(){
   document.querySelectorAll('.card[data-k]').forEach(c=>{
