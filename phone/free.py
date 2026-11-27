@@ -184,6 +184,25 @@ def fix_url(url: str) -> str:
     )
 
 
+def is_slate(url: str, proxied: str = "") -> bool:
+    """Pluto deja "lajas" (takedown slate) donde ya quitó el título."""
+    try:
+        base = proxied or url
+        with urllib.request.urlopen(base, timeout=15) as r:
+            text = r.read().decode("utf-8", "replace")
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if "#EXT-X-STREAM-INF" in text:
+            var = [ln for ln in lines if not ln.startswith("#")][-1]
+            with urllib.request.urlopen(var, timeout=15) as r:
+                text = r.read().decode("utf-8", "replace")
+        for ln in text.splitlines():
+            if ln and not ln.startswith("#") and "takedownslate" in ln.lower():
+                return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
 def best_variant(proxied_url: str) -> str:
     """El DMR a veces tira el master multi-bitrate de Pluto: le damos una sola variante."""
     try:

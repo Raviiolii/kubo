@@ -110,6 +110,7 @@ def store() -> dict:
             data = {}
     data.setdefault("favs", [])
     data.setdefault("recent", [])
+    data.setdefault("services", ["nfx", "mxx", "dnp", "prv"])
     return data
 
 
@@ -171,6 +172,42 @@ import free  # noqa: E402  (videoteca gratis que sí se reproduce aquí)
 
 
 # ---------------------------------------------------------------- cast ----
+def home_feed() -> list[dict]:
+    """Tendencias de los servicios que eligió el usuario, intercaladas."""
+    picked = store().get("services") or ["nfx"]
+    rows: list[list[dict]] = []
+    threads = []
+
+    def pull(short: str) -> None:
+        try:
+            rows.append(guide.by_provider(short, 18))
+        except Exception:  # noqa: BLE001
+            rows.append([])
+
+    for short in picked:
+        t = threading.Thread(target=pull, args=(short,), daemon=True)
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join(timeout=25)
+
+    merged: list[dict] = []
+    seen: set[str] = set()
+    for i in range(max((len(r) for r in rows), default=0)):
+        for row in rows:
+            if i < len(row):
+                it = row[i]
+                key = it["title"].lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                hit = free.find(it["title"])
+                if hit:
+                    it["free_id"] = hit["id"]
+                merged.append(it)
+    return merged[:60]
+
+
 def cast_device(wait: float = 12.0):
     from pychromecast import get_chromecasts
 
@@ -445,391 +482,201 @@ PAGE = r"""<!DOCTYPE html>
 <link rel="icon" href="/icon-192.png" sizes="192x192">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <meta name="apple-mobile-web-app-title" content="Kubo">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Kubo</title>
 <style>
-:root{--bg:#05070c;--panel:#0f1420;--line:#1e2636;--txt:#f2f5fb;--muted:#8d9ab2;--accent:#6d8cff}
+:root{--bg:#07080d;--card:#12151f;--line:#1f2433;--txt:#f4f6fb;--muted:#8b93a7;--acc:#7a63ff}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.45 -apple-system,"Segoe UI",Roboto,sans-serif;padding-bottom:74px}
-header{position:sticky;top:0;z-index:9;backdrop-filter:blur(14px);background:#05070ce6;border-bottom:1px solid var(--line);padding:12px 16px;display:flex;align-items:center;gap:10px}
-.logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(145deg,#a06bff,#6d8cff);display:grid;place-items:center;font-weight:800}
-h1{font-size:19px;margin:0;letter-spacing:.4px}
-#status{margin-left:auto;font-size:12px;color:var(--muted);text-align:right;line-height:1.2}
-.dot{display:inline-block;width:7px;height:7px;border-radius:9px;background:#2fdc8a;margin-right:5px}
-.dot.off{background:#ff5f6d}
-section{padding:14px 16px 4px;display:none}
+body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.4 -apple-system,"Segoe UI",Roboto,sans-serif;padding-bottom:76px}
+header{position:sticky;top:0;z-index:20;background:#07080de8;backdrop-filter:blur(16px);padding:12px 16px 8px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px}
+.logo{width:28px;height:28px;border-radius:8px;background:linear-gradient(140deg,#a06bff,#6d8cff);display:grid;place-items:center;font-weight:800;font-size:15px}
+h1{font-size:17px;margin:0;font-weight:700;letter-spacing:.3px}
+#nowmini{margin-left:auto;font-size:11px;color:var(--muted);text-align:right;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+section{display:none;padding:12px 16px 8px}
 section.on{display:block}
-h2{font-size:13px;text-transform:uppercase;letter-spacing:1.1px;color:var(--muted);margin:0 0 10px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;text-align:left;padding:0}
-.card img{width:100%;aspect-ratio:2/3;object-fit:cover;background:#111}
-.card .t{padding:8px 9px;font-size:13px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:46px}
-.badge{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;padding:0 9px 8px;display:block}
-.row{display:flex;gap:10px;flex-wrap:wrap}
-button.b{background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:12px;padding:13px 16px;font-size:15px;flex:1;min-width:96px}
-button.b:active{background:#1b2436}
-button.pri{background:linear-gradient(145deg,#7a63ff,#5b7bff);border:0;font-weight:700}
-.dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:280px;margin:0 auto}
-.dpad button{aspect-ratio:1;font-size:20px}
-.dpad .ok{background:#1b2436;font-weight:700}
-input[type=range]{width:100%;accent-color:var(--accent)}
-nav{position:fixed;bottom:0;left:0;right:0;background:#070a12;border-top:1px solid var(--line);display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
-nav a{flex:1;text-align:center;font-size:11px;color:var(--muted);text-decoration:none;padding:7px 0;border-radius:10px}
-nav a.on{color:var(--txt);background:#131a28}
-nav .ico{display:block;font-size:18px;line-height:1.2}
-#toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%) translateY(20px);background:#1b2436;border:1px solid var(--line);color:var(--txt);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:50}
-#toast.on{opacity:1;transform:translateX(-50%)}
-input.q{width:100%;background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:12px;padding:13px 14px;font-size:16px;outline:none}
-input.q:focus{border-color:var(--accent)}
-.hint{color:var(--muted);font-size:14px;padding:10px 2px}
-.it{display:flex;gap:11px;padding:11px 0;border-bottom:1px solid var(--line)}
-.it img{width:58px;height:86px;border-radius:9px;object-fit:cover;background:#111;flex:none}
-.it .meta{min-width:0;flex:1}
-.it .ti{font-size:15px;font-weight:600;line-height:1.25;margin-bottom:2px}
-.it .yr{font-size:12px;color:var(--muted);margin-bottom:7px}
-.chip{display:inline-block;border:1px solid var(--line);background:#131a28;color:var(--txt);border-radius:999px;padding:6px 11px;font-size:12px;margin:0 6px 6px 0}
-.chip.free{border-color:#2fdc8a55;background:#0e2a1e;color:#8ff0bd}
-.chip.paid{border-color:#6d8cff33}
-.chip:disabled{opacity:.45}
-button.star{background:none;border:0;color:var(--muted);font-size:17px;line-height:1;padding:0 4px;vertical-align:2px}
-button.star.on{color:#ffd166}
-#sheet{position:fixed;inset:0;background:#05070cf2;backdrop-filter:blur(8px);z-index:60;display:none;overflow-y:auto;padding:16px 16px 90px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:1.2px;color:var(--muted);margin:14px 0 8px;font-weight:600}
+.svc{display:flex;gap:8px;overflow-x:auto;padding:2px 0 8px;scrollbar-width:none}
+.svc::-webkit-scrollbar{display:none}
+.svc button{flex:none;border:1px solid var(--line);background:var(--card);color:var(--txt);border-radius:11px;padding:9px 13px;font-size:13px;font-weight:600;white-space:nowrap}
+.svc button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}
+.card{position:relative;background:var(--card);border:1px solid var(--line);border-radius:11px;overflow:hidden;padding:0;text-align:left}
+.card img{width:100%;aspect-ratio:2/3;object-fit:cover;background:#0d1018;display:block}
+.card .t{font-size:12px;line-height:1.25;padding:6px 7px 8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:40px}
+.card .play{position:absolute;top:6px;right:6px;background:#000a;border:1px solid #ffffff33;color:#fff;border-radius:8px;font-size:11px;padding:3px 6px;backdrop-filter:blur(4px)}
+.card .play.free{background:#0f8a4ae6;border-color:#0f8a4a}
+input.q{width:100%;background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:12px;padding:12px 14px;font-size:16px;outline:none}
+input.q:focus{border-color:var(--acc)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}
+button.b{background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:12px;padding:12px 14px;font-size:14px;flex:1;min-width:88px}
+button.b:active{background:#1a2032}
+button.pri{background:var(--acc);border-color:var(--acc);font-weight:700}
+.hint{color:var(--muted);font-size:13px;padding:8px 0}
+#sheet{position:fixed;inset:0;background:#07080df5;backdrop-filter:blur(10px);z-index:60;display:none;overflow-y:auto;padding:18px 16px 90px}
 #sheet.on{display:block}
-#sheet .top{display:flex;gap:14px}
-#sheet .top img{width:104px;height:154px;border-radius:12px;object-fit:cover;background:#111;flex:none}
+#sheet .x{position:absolute;right:14px;top:12px;background:none;border:0;color:var(--txt);font-size:24px}
+#sheet .hero{display:flex;gap:14px;padding-right:28px}
+#sheet .hero img{width:96px;height:144px;border-radius:10px;object-fit:cover;background:#0d1018;flex:none}
 #sheet h3{margin:0 0 4px;font-size:18px;line-height:1.2}
-#sheet .ov{color:var(--muted);font-size:14px;line-height:1.45;margin:10px 0 14px}
-#sheet .x{position:absolute;right:14px;top:12px;font-size:22px;background:none;border:0;color:var(--txt)}
-.chip.free{font-weight:600}
-.it .ov2{color:var(--muted);font-size:12px;line-height:1.35;margin:2px 0 6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#sheet .meta2{color:var(--muted);font-size:13px}
+#sheet .ov{color:#c3c9d8;font-size:14px;line-height:1.5;margin:14px 0}
+.chip{display:inline-block;border:1px solid var(--line);background:#161b28;border-radius:999px;padding:6px 11px;font-size:12px;margin:0 6px 6px 0;color:var(--txt)}
+.chip.free{border-color:#0f8a4a;background:#0c2a1b;color:#8ff0bd;font-weight:600}
+.chip:disabled{opacity:.4}
+nav{position:fixed;bottom:0;left:0;right:0;background:#07080df2;border-top:1px solid var(--line);display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom));z-index:30}
+nav a{flex:1;text-align:center;font-size:10px;color:var(--muted);padding:6px 0;border-radius:9px;letter-spacing:.3px}
+nav a.on{color:var(--txt);background:#131826}
+nav a span{display:block;font-size:19px;line-height:1.25}
+#toast{position:fixed;left:50%;bottom:86px;transform:translateX(-50%) translateY(16px);background:#1a2032;border:1px solid var(--line);padding:10px 16px;border-radius:12px;font-size:13px;opacity:0;transition:.22s;pointer-events:none;z-index:70}
+#toast.on{opacity:1;transform:translateX(-50%)}
+input[type=range]{width:100%;accent-color:var(--acc)}
 </style></head><body>
-<header><div class="logo">K</div><h1>Kubo</h1>
-<div id="status"><span id="dot" class="dot"></span><span id="statxt">…</span></div></header>
 
-<section id="s-buscar" class="on">
-  <div id="recientesWrap" style="display:none;padding-top:12px">
-    <h2>Recientes</h2>
-    <div class="row" id="recientes"></div>
-  </div>
-  <div style="padding-top:12px">
-    <h2>Mi lista <button class="chip" onclick="checaFavs()" style="float:right;font-size:11px">revisar gratis</button></h2>
-    <div class="row" id="miLista"></div>
-  </div>
-  <h2 style="margin-top:16px">Dónde verlo</h2>
-  <div class="row" id="provs" style="margin-bottom:10px"></div>
-  <input id="q" class="q" type="search" enterkeyhint="search" placeholder="película o serie en español…"
+<header>
+  <div class="brand"><div class="logo">K</div><h1>Kubo</h1><div id="nowmini">—</div></div>
+</header>
+
+<section id="s-inicio" class="on">
+  <h2>Tus servicios</h2>
+  <div class="svc" id="svc"></div>
+  <h2>Tendencias</h2>
+  <div id="feed" class="grid"></div>
+</section>
+
+<section id="s-buscar">
+  <h2>Buscar</h2>
+  <input id="q" class="q" type="search" enterkeyhint="search" placeholder="película o serie…"
     onkeydown="if(event.key==='Enter'){this.blur();buscar()}">
-  <div class="row" style="margin-top:9px">
-    <button class="b pri" onclick="buscar()">Buscar</button>
-    <button class="b" onclick="sugerir('novelas')">Novelas</button>
-    <button class="b" onclick="sugerir('películas')">Películas</button>
-  </div>
-  <div id="res" style="margin-top:6px"><p class="hint">cargando lo más visto en México…</p></div>
+  <div class="row"><button class="b pri" onclick="buscar()">Buscar</button></div>
+  <div id="res" class="grid" style="margin-top:12px"></div>
 </section>
 
-<section id="s-ver">
-  <h2>Series y películas gratis</h2>
-  <input id="fq" class="q" type="search" enterkeyhint="search" placeholder="buscar en la videoteca gratis…"
-    onkeydown="if(event.key==='Enter'){this.blur();verFree()}">
-  <div class="row" style="margin-top:9px">
-    <button class="b pri" onclick="verFree()">Buscar</button>
-    <button class="b" onclick="verFree('','movie')">Películas</button>
-    <button class="b" onclick="verFree('','series')">Series</button>
-  </div>
-  <div id="fstats" class="hint" style="padding:8px 0"></div>
-  <div id="flist"></div>
-</section>
-
-<section id="s-cast">
-  <h2>Pegar enlace</h2>
-  <p class="hint" style="padding:0 0 8px">Cualquier enlace .m3u8, .mp4 o .ts. Si el sitio pide Referer, pégalo abajo. Kubo lo pasa por el proxy (CORS, AES-128, rangos) y lo manda al Chromecast.</p>
-  <input id="link" class="q" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://…/video.m3u8">
-  <input id="ref" class="q" type="url" style="margin-top:8px" placeholder="Referer (opcional): https://sitio.com/">
-  <div class="row" style="margin-top:9px">
-    <button class="b" onclick="pegar()">📋 Pegar</button>
-    <button class="b" onclick="checaLink()">🔍 Probar</button>
-    <button class="b pri" onclick="castear()">📡 Mandar a la tele</button>
-  </div>
-  <div id="linkinfo" class="hint"></div>
-  <h2 style="margin-top:18px">Recientes</h2>
-  <div class="row" id="linksRecientes"></div>
-</section>
-
-<div id="sheet"></div>
-
-<section id="s-tv" class="on">
-  <h2>Ahora en la tele</h2>
-  <div id="now" style="color:var(--muted);font-size:14px;margin-bottom:12px">—</div>
-  <div class="row" style="margin-bottom:14px">
-    <button class="b" onclick="ctl('pause')">⏸ Pausa</button>
-    <button class="b" onclick="ctl('play')">▶️ Seguir</button>
-    <button class="b" onclick="ctl('stop')">⏹ Parar</button>
+<section id="s-tele">
+  <h2>En la tele</h2>
+  <div id="playing" class="hint">nada reproduciéndose</div>
+  <div class="row">
+    <button class="b" onclick="ctl('pause')">⏸</button>
+    <button class="b" onclick="ctl('play')">▶</button>
+    <button class="b" onclick="ctl('stop')">⏹</button>
   </div>
   <h2>Volumen</h2>
   <input id="vol" type="range" min="0" max="100" value="100" onchange="ctl('vol',this.value/100)">
-  <h2 style="margin-top:18px">Catálogo gratis</h2>
-  <div class="row" id="gratisApps" style="margin-bottom:12px"></div>
-  <div id="cat" class="grid"></div>
+  <h2>Pegar enlace</h2>
+  <input id="link" class="q" type="url" inputmode="url" placeholder="https://…/video.m3u8">
+  <div class="row">
+    <button class="b" onclick="pegar()">📋 Pegar</button>
+    <button class="b pri" onclick="castear()">📡 Mandar</button>
+  </div>
+  <div id="linkinfo" class="hint"></div>
 </section>
 
-<section id="s-roku">
-  <h2>Tele</h2>
-  <div class="dpad">
-    <span></span><button class="b" onclick="key('Up')">▲</button><span></span>
-    <button class="b" onclick="key('Left')">◀</button><button class="b ok" onclick="key('Select')">OK</button><button class="b" onclick="key('Right')">▶</button>
-    <span></span><button class="b" onclick="key('Down')">▼</button><span></span>
-  </div>
-  <div class="row" style="margin-top:12px">
-    <button class="b" onclick="key('Back')">↩ Atrás</button>
-    <button class="b" onclick="key('Home')">🏠 Inicio</button>
-  </div>
-  <h2 style="margin-top:18px">Apps</h2>
-  <div class="row">
-    <button class="b" onclick="app('252585')">Pluto</button>
-    <button class="b" onclick="app('12')">Netflix</button>
-    <button class="b" onclick="app('837')">YouTube</button>
-    <button class="b" onclick="app('552828')">ViX</button>
-    <button class="b" onclick="app('41468')">Tubi</button>
-    <button class="b" onclick="app('13')">Prime</button>
-  </div>
-  <h2 style="margin-top:18px">Entradas</h2>
-  <div class="row">
-    <button class="b" onclick="inp(1)">HDMI 1</button>
-    <button class="b" onclick="inp(2)">HDMI 2</button>
-    <button class="b" onclick="inp(3)">HDMI 3</button>
-    <button class="b" onclick="inp(4)">HDMI 4</button>
-  </div>
-</section>
-
-<section id="s-kodi">
-  <h2>Kodi (esta compu)</h2>
-  <div class="row">
-    <button class="b" onclick="kodi('Input.ExecuteAction','playpause')">⏯ Play/Pausa</button>
-    <button class="b" onclick="kodi('Input.ExecuteAction','stop')">⏹ Stop</button>
-  </div>
-  <div class="row" style="margin-top:10px">
-    <button class="b" onclick="kodi('Input.ExecuteAction','left')">◀</button>
-    <button class="b" onclick="kodi('Input.ExecuteAction','select')">OK</button>
-    <button class="b" onclick="kodi('Input.ExecuteAction','right')">▶</button>
-  </div>
-  <div class="row" style="margin-top:12px">
-    <button class="b pri" onclick="sendtv()">📺 Mandar a la tele</button>
-  </div>
-  <div class="row" style="margin-top:10px">
-    <button class="b" onclick="kodi('Input.ExecuteAction','up')">▲</button>
-    <button class="b" onclick="kodi('Input.ExecuteAction','back')">↩</button>
-    <button class="b" onclick="kodi('Input.ExecuteAction','down')">▼</button>
-  </div>
-</section>
-
+<div id="sheet"></div>
 <nav>
-  <a class="on" data-s="buscar" onclick="tab(this)"><span class="ico">🔎</span>Buscar</a>
-  <a data-s="ver" onclick="tab(this)"><span class="ico">▶️</span>Ver</a>
-  <a data-s="cast" onclick="tab(this)"><span class="ico">📡</span>Cast</a>
-  <a data-s="tv" onclick="tab(this)"><span class="ico">📺</span>Tele</a>
-  <a data-s="roku" onclick="tab(this)"><span class="ico">🎛️</span>Roku</a>
-  <a data-s="kodi" onclick="tab(this)"><span class="ico">🅺</span>Kodi</a>
+  <a class="on" data-s="inicio" onclick="tab(this)"><span>🏠</span>Inicio</a>
+  <a data-s="buscar" onclick="tab(this)"><span>🔎</span>Buscar</a>
+  <a data-s="tele" onclick="tab(this)"><span>📺</span>Tele</a>
 </nav>
 <div id="toast"></div>
+
 <script>
 const $=s=>document.querySelector(s);
+const esc=s=>(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),2200)}
 async function api(p,body){const r=await fetch(p,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return r.json().catch(()=>({}))}
 function tab(a){document.querySelectorAll('nav a').forEach(x=>x.classList.remove('on'));a.classList.add('on');
-  document.querySelectorAll('section').forEach(s=>s.classList.remove('on'));$('#s-'+a.dataset.s).classList.add('on');refresh()}
-async function verFree(q,only){
-  if(q===undefined)q=$('#fq').value.trim();
-  const box=$('#flist');
-  box.innerHTML='<p class="hint">buscando…</p>';
-  const r=await api('/api/free?q='+encodeURIComponent(q||'')+'&only='+(only||'')+'&n=60');
-  const st=r.stats||{};
-  $('#fstats').textContent=`${st.total||0} títulos en la videoteca · ${st.movies||0} películas · ${st.series||0} series`;
-  const items=r.items||[];
-  if(!items.length){box.innerHTML='<p class="hint">nada con ese nombre.</p>';return}
-  box.innerHTML=items.map((it,i)=>`<div class="it">
-    ${it.poster?`<img loading="lazy" src="${esc(it.poster)}" alt="">`:'<img alt="">'}
-    <div class="meta"><div class="ti">${esc(it.name)}</div>
-      <div class="yr">${it.type==='series'?'serie':'película'}${it.duration?' · '+Math.round(it.duration/60000)+' min':''}${it.genre?' · '+esc(it.genre):''}</div>
-      <div class="ov2">${esc((it.summary||'').slice(0,120))}</div>
-      <div><button class="chip free" onclick="verPlay(${i})">▶ Ver aquí</button></div>
-    </div></div>`).join('');
-  window.FREE=items;
-}
-async function verPlayId(id){
-  toast('mandando a la tele…');
-  const r=await api('/api/free/play',{id});
-  toast(r.ok?'reproduciendo':'falló: '+(r.error||r.msg||''));
-  if(r.ok)refresh();
-}
-async function verPlay(i){
-  const it=(window.FREE||[])[i];if(!it)return;
-  toast('mandando a la tele…');
-  const r=await api('/api/free/play',{id:it.id});
-  toast(r.ok?'▶ '+it.name:'falló: '+(r.error||r.msg||''));
-  if(r.ok)refresh();
-}
-async function pegar(){
-  try{const t=await navigator.clipboard.readText();if(t){$('#link').value=t.trim();checaLink()}}
-  catch(e){toast('el navegador no dejó leer el portapapeles')}
-}
-let LINKINFO=null;
-async function checaLink(){
-  const u=$('#link').value.trim();
-  if(!u){toast('pega un enlace');return}
-  $('#linkinfo').textContent='probando…';
-  const r=await api('/api/probe?u='+encodeURIComponent(u)+(($('#ref').value.trim())?'&r='+encodeURIComponent($('#ref').value.trim()):''));
-  LINKINFO=r;
-  if(!r.ok){$('#linkinfo').textContent='no abre: '+(r.error||'?');return}
-  const t=r.playlist?(r.encrypted?'HLS cifrado (se descifra en el proxy)':'HLS'):(r.type||'archivo');
-  $('#linkinfo').textContent=`${t} · ${r.status} · ${r.live?'en vivo':'bajo demanda'}`;
-}
-async function castear(){
-  const u=$('#link').value.trim();
-  if(!u){toast('pega un enlace');return}
-  toast('mandando al Chromecast…');
-  const r=await api('/api/castlink',{url:u,referer:$('#ref').value.trim(),title:u.split('/').pop().slice(0,60)});
-  toast(r.ok?'reproduciendo en la tele':'falló: '+(r.error||r.msg||''));
-  if(r.ok){api('/api/recent',{title:u.split('/').pop().slice(0,80),type:'LINK',poster:''})}
-}
-async function ctl(action,value){const r=await api('/api/control',{action,value:value||0});toast(r.ok?'ok':(r.error||'error'));refresh()}
-async function key(k){api('/api/roku/key',{key:k}).then(()=>toast(k))}
-async function app(id){api('/api/roku/app',{id}).then(()=>toast('app '+id))}
-async function inp(n){api('/api/roku/input',{input:n}).then(()=>toast('HDMI '+n))}
-async function kodi(method,action){api('/api/kodi',{method,params:{action}}).then(r=>toast(r.ok?'kodi ok':'kodi error'))}
-async function sendtv(){toast('mandando…');const r=await api('/api/kodi/totv',{});toast(r.ok?'en la tele':'falló: '+(r.error||''))}
-async function play(item){toast('enviando…');const r=await api('/api/cast',{url:item.url,ctype:item.ctype,title:item.title});toast(r.ok?'reproduciendo':'falló: '+(r.error||''));refresh()}
+  document.querySelectorAll('section').forEach(s=>s.classList.remove('on'));$('#s-'+a.dataset.s).classList.add('on')}
 
-// -------------------------------------------------- dónde verlo (buscador) --
-let buscando=null;
-function sugerir(t){$('#q').value=t;buscar()}
-function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
-let VISTOS=[];
-function renderItems(items){
-  const box=$('#res');VISTOS=items;
-  if(!items.length){box.innerHTML='<p class="hint">Nada por aquí. Prueba con el título en español.</p>';return}
-  box.innerHTML=items.map((it,i)=>{
-    const chips=chipsHTML(it.offers,i);
-    const star=FAVS.includes(it.title);
-    return `<div class="it">${it.poster?`<img loading="lazy" src="${esc(it.poster)}" alt="">`:''}
-      <div class="meta"><div class="ti" onclick="detalle(${i})">${esc(it.title)} <button class="star${star?' on':''}" onclick="event.stopPropagation();fav(${i})" aria-label="mi lista">${star?'★':'☆'}</button></div>
-      <div class="yr">${it.year||''} · ${it.type==='SHOW'?'serie':'película'}</div>
-      <div>${chips}</div>
-      <div><button class="chip" onclick="buscarTV(${esc(JSON.stringify(it.title))})">🔎 buscar en la tele</button></div>
-      </div></div>`}).join('');
+let SERVICES=[], PICKED=[], FEED=[], RESULTS=[];
+
+function cardHTML(it,i,which){
+  const free=!!it.free_id;
+  const badge=free?'<div class="play free">▶</div>':(it.offers&&it.offers[0]?'<div class="play">'+esc(it.offers[0].provider)+'</div>':'');
+  return `<button class="card" onclick="detalle('${which}',${i})">
+    ${it.poster?`<img loading="lazy" src="${esc(it.poster)}" alt="">`:'<img alt="">'}
+    ${badge}<div class="t">${esc(it.title)}</div></button>`;
 }
+
+async function loadHome(){
+  const r=await api('/api/services');
+  SERVICES=r.all||[];PICKED=r.services||[];
+  paintServices();
+  const h=await api('/api/home');
+  FEED=h.items||[];
+  $('#feed').innerHTML=FEED.map((it,i)=>cardHTML(it,i,'fem')).join('')||'<p class="hint">nada</p>';
+}
+function paintServices(){
+  $('#svc').innerHTML=SERVICES.map(s=>`<button class="${PICKED.includes(s.id)?'on':''}" onclick="toggleSvc('${s.id}')">${esc(s.name)}</button>`).join('');
+}
+async function toggleSvc(id){
+  PICKED=PICKED.includes(id)?PICKED.filter(x=>x!==id):PICKED.concat([id]);
+  paintServices();
+  $('#feed').innerHTML='<p class="hint">cargando…</p>';
+  const r=await api('/api/services',{services:PICKED});
+  FEED=r.items||[];
+  $('#feed').innerHTML=FEED.map((it,i)=>cardHTML(it,i,'fem')).join('')||'<p class="hint">elige al menos un servicio</p>';
+}
+
 async function buscar(){
-  const q=$('#q').value.trim();const box=$('#res');
-  if(q.length<2){popular();return}
-  if(buscando){buscando.abort()}
-  box.innerHTML='<p class="hint">buscando “'+esc(q)+'”…</p>';
-  const ctl=new AbortController();buscando=ctl;
-  let r={};
-  try{const res=await fetch('/api/search?q='+encodeURIComponent(q),{signal:ctl.signal});r=await res.json()}
-  catch(e){if(e.name!=='AbortError')box.innerHTML='<p class="hint">sin conexión con el buscador.</p>';return}
-  buscando=null;renderItems(r.items||[]);
+  const q=$('#q').value.trim();
+  if(q.length<2){$('#res').innerHTML='<p class="hint">escribe al menos dos letras</p>';return}
+  $('#res').innerHTML='<p class="hint">buscando…</p>';
+  const r=await api('/api/search?q='+encodeURIComponent(q));
+  RESULTS=r.items||[];
+  $('#res').innerHTML=RESULTS.map((it,i)=>cardHTML(it,i,'res')).join('')||'<p class="hint">nada</p>';
 }
-let FAVS=[];
-async function loadFavs(){
-  const r=await api('/api/favs');FAVS=(r.items||[]).map(f=>f.title);
-  const box=$('#miLista');
-  if(!box)return;
-  if(!FAVS.length){box.innerHTML='<span class="hint" style="padding:0">todavía nada — toca la ☆ de un título</span>';return}
-  box.innerHTML=(r.items||[]).map(f=>{
-    const ya=f.free&&f.where;
-    return `<button class="chip${ya?' free':''}" onclick="sugerir(${esc(JSON.stringify(f.title))})">★ ${esc(f.title)}${ya?' · gratis en '+esc(f.where):''}</button>`}).join('');
-}
-async function checaFavs(){
-  toast('revisando mi lista…');
-  const r=await api('/api/favs/check',{});
-  const libres=(r.items||[]).filter(f=>f.free);
-  toast(libres.length?(libres.length+' ya se puede(n) ver gratis'):'ninguno gratis todavía');
-  loadFavs();
-}
-async function detalle(i){
-  const it=VISTOS[i];if(!it)return;
-  const sh=$('#sheet');
-  sh.className='on';
+
+async function detalle(which,i){
+  const it=(which==='fem'?FEED:RESULTS)[i];if(!it)return;
+  const sh=$('#sheet');sh.className='on';
+  const offers=(it.offers||[]).map(o=>{
+    const cls=(o.type==='FREE'||o.type==='ADS')?'chip free':'chip';
+    const act=o.app?` onclick="abrirApp('${o.app}')"`:' disabled';
+    return `<button class="${cls}"${act}>${esc(o.provider)}${o.type==='ADS'||o.type==='FREE'?' · gratis':''}</button>`}).join('');
   sh.innerHTML=`<button class="x" onclick="cerrar()">×</button>
-    <div class="top">${it.poster?`<img src="${esc(it.poster)}" alt="">`:''}
+    <div class="hero">${it.poster?`<img src="${esc(it.poster)}" alt="">`:''}
       <div><h3>${esc(it.title)}</h3>
-      <div class="yr" style="color:var(--muted);font-size:13px">${it.year||''} · ${it.type==='SHOW'?'serie':'película'}</div>
-      <div id="shchips" style="margin-top:8px">${chipsHTML(it.offers,i)}</div></div></div>
-    <p class="ov" id="shov">${esc(it.overview||'')}</p>
-    <div class="row"><button class="b" onclick="fav(${i})">${FAVS.includes(it.title)?'★ Quitar':'☆ Mi lista'}</button>
-      <button class="b" onclick="buscarTV(${esc(JSON.stringify(it.title))})">🔎 buscar en la tele</button></div>`;
+      <div class="meta2">${it.year||''} · ${it.type==='SHOW'?'serie':'película'}</div>
+      <div style="margin-top:10px">${offers}</div></div></div>
+    <p class="ov" id="ov">${esc(it.overview||'')}</p>
+    <div class="row">
+      ${it.free_id?`<button class="b pri" onclick="verGratis('${it.free_id}')">▶ Ver gratis</button>`:''}
+      <button class="b" onclick="fav(this,'${esc(it.title)}','${esc(it.poster||'')}','${it.year||''}','${it.type||''}')">☆ Mi lista</button>
+    </div>`;
   if(!it.overview){
     const r=await api('/api/title?t='+encodeURIComponent(it.title));
-    const d=r.item||{};
-    if(d.overview){$('#shov').textContent=d.overview;it.overview=d.overview}
-    if(d.offers&&d.offers.length){$('#shchips').innerHTML=chipsHTML(d.offers,i)}
-    if(d.poster&&!it.poster){it.poster=d.poster}
+    if(r.item&&r.item.overview){$('#ov').textContent=r.item.overview;it.overview=r.item.overview}
   }
 }
-function cerrar(){const sh=$('#sheet');sh.className='';}
-function chipsHTML(offers,i){
-  return (offers||[]).map(o=>{
-    const cls=(o.type==='FREE'||o.type==='ADS')?'chip free':'chip paid';
-    const dis=o.app?'':' disabled';
-    const act=o.app?` onclick="abrir('${o.app}',${i})"`:'';
-    const tag=(o.type==='ADS'||o.type==='FREE')?' · gratis':'';
-    return `<button class="${cls}"${dis}${act}>${esc(o.provider)}${tag}</button>`}).join('')
-    || '<span class="hint" style="padding:0">sin ofertas en México</span>';
+function cerrar(){$('#sheet').className=''}
+
+async function verGratis(id){
+  toast('mandando a la tele…');
+  const r=await api('/api/free/play',{id});
+  toast(r.ok?'▶ reproduciendo':'no jaló: '+(r.error||r.msg||''));
+  if(r.ok){cerrar();refresh()}
 }
-async function fav(i){
-  const it=VISTOS[i];if(!it)return;
-  const r=await api('/api/fav',{title:it.title,year:it.year,type:it.type,poster:it.poster});
-  FAVS=(r.items||[]).map(f=>f.title);
-  toast(FAVS.includes(it.title)?'agregado a mi lista':'quitado de mi lista');
-  renderItems(VISTOS);loadFavs();
+async function abrirApp(id){const r=await api('/api/roku/app',{id});toast(r.ok?'abriendo app':'no pude')}
+async function fav(btn,title,poster,year,type){
+  const r=await api('/api/fav',{title,poster,year,type});
+  btn.textContent=(r.items||[]).some(f=>f.title===title)?'★ En mi lista':'☆ Mi lista';
+  toast('ok');
 }
-async function popular(){
-  const box=$('#res');box.innerHTML='<p class="hint">cargando lo más visto en México…</p>';
-  const r=await api('/api/popular');
-  renderItems(r.items||[]);
+async function ctl(action,value){const r=await api('/api/control',{action,value:value||0});toast(r.ok?'ok':(r.error||''));refresh()}
+async function pegar(){try{const t=await navigator.clipboard.readText();if(t)$('#link').value=t.trim()}catch(e){toast('sin permiso del portapapeles')}}
+async function castear(){
+  const u=$('#link').value.trim();if(!u){toast('pega un enlace');return}
+  toast('mandando…');
+  const r=await api('/api/castlink',{url:u,title:u.split('/').pop().slice(0,60)});
+  toast(r.ok?'▶ reproduciendo':'falló: '+(r.error||r.msg||''));refresh();
 }
-let PROVS=[];
-async function loadProvs(){
-  const r=await api('/api/providers');PROVS=r.items||[];
-  const box=$('#provs');if(!box)return;
-  box.innerHTML=PROVS.map(p=>`<button class="chip${p.free?' free':''}" onclick="verProv('${p.id}')">${esc(p.name)}</button>`).join('');
+async function refresh(){
+  const s=await api('/api/state');
+  const m=(s.dongle&&s.dongle.media)||{};
+  const txt=m.title?(m.title+' · '+(m.state||'')):(s.dongle&&s.dongle.online?'tele conectada':'tele apagada');
+  $('#nowmini').textContent=txt;
+  $('#playing').textContent=m.title?(m.title+' — '+(m.state||'')):(s.dongle&&s.dongle.online?'nada reproduciéndose':'la tele no responde');
 }
-async function verProv(id){
-  const p=PROVS.find(x=>x.id===id)||{name:id};
-  const box=$('#res');box.innerHTML='<p class="hint">cargando '+esc(p.name)+'…</p>';
-  const r=await api('/api/provider?p='+encodeURIComponent(id));
-  renderItems(r.items||[]);
-}
-async function abrir(id,i){
-  const it=VISTOS[i];
-  toast('abriendo…');
-  const r=await api('/api/roku/app',{id});
-  if(r.ok&&it){api('/api/recent',{title:it.title,year:it.year,type:it.type,poster:it.poster}).then(loadRecent)}
-  toast(r.ok?'abriendo app':'no pude abrirla');
-}
-async function loadRecent(){
-  const r=await api('/api/recent');const box=$('#recientes');if(!box)return;
-  const items=(r.items||[]).slice(0,6);
-  box.innerHTML=items.map(f=>`<button class="chip" onclick="sugerir(${esc(JSON.stringify(f.title))})">${esc(f.title)}</button>`).join('');
-  const w=$('#recientesWrap');if(w)w.style.display=items.length?'block':'none';
-}
-if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').catch(()=>{})}
-async function buscarTV(titulo){toast('buscando en la tele…');const r=await api('/api/roku/search',{q:titulo});toast(r.ok?'búsqueda en la tele':'la tele no respondió')}
-// ---------------------------------------------------------------- resto ----
-async function load(){const c=await api('/api/catalog');const g=$('#cat');if(!g)return;g.innerHTML='';  c.items.forEach(it=>{const b=document.createElement('button');b.className='card';
-    b.innerHTML=(it.poster?`<img loading="lazy" src="${it.poster}" alt="">`:'')+
-      `<div class="t">${it.title}</div><span class="badge">${it.kind}</span>`;
-    b.onclick=()=>play(it);g.appendChild(b)})}
-async function refresh(){const s=await api('/api/state');
-  $('#dot').className='dot'+(s.dongle&&s.dongle.online?'':' off');
-  $('#statxt').textContent=(s.dongle&&s.dongle.online?'tele conectada':'tele apagada')+'<br>'+s.tv.input;
-  $('#now').textContent=(s.dongle&&s.dongle.media&&s.dongle.media.title)||(s.dongle&&s.dongle.media&&s.dongle.media.state)||'nada reproduciéndose'}
-const GRATIS=['Pluto','Tubi','ViX','Roku Channel','Canela'];
-async function loadApps(){const r=await api('/api/apps');const box=$('#gratisApps');if(!box)return;
-  const apps=(r.apps||[]).filter(a=>GRATIS.some(n=>a.name.toLowerCase().includes(n.toLowerCase())));
-  box.innerHTML='';apps.forEach(a=>{const b=document.createElement('button');b.className='b';
-    b.textContent=a.name.split(' - ')[0];b.onclick=()=>{api('/api/roku/app',{id:a.id}).then(()=>toast(a.name))};box.appendChild(b)})}
-verFree('','');loadFavs();loadRecent();loadProvs();popular();loadApps();load();refresh();setInterval(refresh,8000);
+loadHome();refresh();setInterval(refresh,8000);
 </script></body></html>
 """
 
@@ -972,6 +819,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/popular":
             self._json({"ok": True, "items": guide.trending(24)})
             return
+        if path == "/api/home":
+            self._json({"ok": True, "items": home_feed(), "services": store()["services"]})
+            return
+        if path == "/api/services":
+            self._json({"ok": True, "services": store()["services"], "all": guide.provider_list()})
+            return
         if path == "/api/providers":
             self._json({"ok": True, "items": guide.provider_list()})
             return
@@ -1028,6 +881,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/roku/app":
             self._json({"ok": roku(f"/launch/{body.get('id', '')}")})
             return
+        if path == "/api/services":
+            want = [x for x in (body.get("services") or []) if isinstance(x, str)]
+            data = store()
+            data["services"] = want[:8]
+            store_save(data)
+            self._json({"ok": True, "services": data["services"], "items": home_feed()})
+            return
         if path == "/api/fav":
             data = fav_toggle(body)
             self._json({"ok": True, "items": data["favs"]})
@@ -1046,7 +906,11 @@ class Handler(BaseHTTPRequestHandler):
             if not got:
                 self._json({"ok": False, "error": "no encontré ese título en la videoteca"})
                 return
-            target = free.best_variant(proxied(got["url"]))
+            pl = proxied(got["url"])
+            if free.is_slate(got["url"], pl):
+                self._json({"ok": False, "error": "Pluto ya lo quitó (laja de reemplazo)"})
+                return
+            target = free.best_variant(pl)
             ok, msg = cast_play(target, "application/x-mpegURL", got["title"])
             if ok:
                 subprocess.run([str(ROKU), "launch", chromecast_input()], capture_output=True, timeout=15)
