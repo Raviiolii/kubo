@@ -42,6 +42,8 @@ PLUTO_WANTED = ("novela", "series", "cine", "mexic", "drama", "comedia", "retro"
 
 LOCK = threading.Lock()
 CAST = None
+LAST_PLAY: dict = {}   # qué se puso al final, para cambiar voz/subs sin volver a la hoja
+PLAY_LOCK = threading.Lock()
 
 
 def cast_ip() -> str:
@@ -169,6 +171,7 @@ def recent_add(item: dict) -> dict:
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import guide  # noqa: E402  (buscador unificado, vive junto a este archivo)
 import lm  # noqa: E402  (resolvedor lookmovie: imdb -> HLS que se reproduce)
+import lat  # noqa: E402  (voz latina desde embed69: mismo imdb -> HLS doblado)
 import free  # noqa: E402  (videoteca gratis que sí se reproduce aquí)
 
 
@@ -230,15 +233,180 @@ def cast_device(wait: float = 12.0):
         return cast
 
 
-def cast_play(url: str, ctype: str, title: str, subs: str | None = None) -> tuple[bool, str]:
+def fresh_status(cast, wait: float = 1.4):
+    """Al conectar de cero el estado viene vacío: hay que pedirlo."""
+    mc = cast.media_controller
+    try:
+        if mc.status.media_session_id is None:
+            mc.update_status()
+            end = time.time() + wait
+            while time.time() < end and mc.status.media_session_id is None:
+                time.sleep(0.15)
+    except Exception:  # noqa: BLE001
+        pass
+    return mc.status
+
+
+def sub_track(track_id: int, lang: str, name: str, url: str) -> dict:
+    """Una pista de subtítulos para el LOAD del Default Media Receiver."""
+    return {
+        "trackId": track_id,
+        "trackContentId": url,
+        "language": lang,
+        "name": name,
+        "subtype": "SUBTITLES",
+        "type": "TEXT",
+        "trackContentType": "text/vtt",
+    }
+
+
+def _track_type(blob: dict) -> str:
+    return ((blob or {}).get("type") or "").upper()
+
+
+def track_list(status) -> list[tuple]:
+    """pychromecast expone las pistas como dict {id: {…}} o como lista [{trackId:…}]."""
+    raw = status.subtitle_tracks or []
+    pairs = (
+        list(raw.items())
+        if isinstance(raw, dict)
+        else [((t or {}).get("trackId"), t or {}) for t in raw]
+    )
+    out = []
+    for k, v in pairs:
+        try:
+            out.append((int(k), v or {}))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def edit_tracks(mc, active: list[int], timeout: float = 8.0) -> tuple[bool, str]:
+    """EDIT_TRACKS_INFO con mediaSessionId (si no, el receiver lo ignora)."""
+    done = threading.Event()
+    res: dict = {"ok": False, "data": None}
+
+    def cb(ok: bool, data: dict | None) -> None:
+        res["ok"], res["data"] = ok, data
+        done.set()
+
+    msg: dict = {"type": "EDIT_TRACKS_INFO", "activeTrackIds": list(active)}
+    sid = mc.status.media_session_id
+    if sid is not None:
+        msg["mediaSessionId"] = sid
+    try:
+        mc.send_message(msg, inc_session_id=True, callback_function=cb)
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:90]
+    done.wait(timeout)
+    data = res["data"] or {}
+    if not res["ok"] or data.get("type") in ("INVALID_REQUEST", "LOAD_FAILED"):
+        return False, str(data.get("reason") or data.get("type") or "el receptor no aceptó el cambio")[:90]
+    return True, "ok"
+
+
+def tracks_of(status, kind: str) -> list[dict]:
+    """Pistas TEXT o AUDIO del media actual, con la de español primero."""
+    out = []
+    for tid, t in track_list(status):
+        if _track_type(t) != kind:
+            continue
+        try:
+            tid_i = int(tid)
+        except (TypeError, ValueError):
+            continue
+        lang = ((t or {}).get("language") or "").lower()
+        name = (t or {}).get("name") or (t or {}).get("language") or f"pista {tid_i}"
+        if kind == "TEXT" and (lang.startswith("es") or "espa" in name.lower()):
+            name = "Español"
+        elif kind == "TEXT" and lang.startswith("en"):
+            name = "Inglés"
+        out.append({"id": tid_i, "name": name, "lang": lang})
+    out.sort(key=lambda x: (not x["lang"].startswith("es"), x["id"]))
+    return out
+
+
+def current_tracks(status) -> list[int]:
+    out = []
+    for x in status.current_subtitle_tracks or []:
+        try:
+            out.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def auto_es_audio(cast) -> None:
+    """Si la copia trae pista de audio en español, la deja puesta sola."""
+    try:
+        mc = cast.media_controller
+        st = mc.status
+        tracks = dict(track_list(st))
+        cur = current_tracks(st)
+        pick = None
+        for tid, t in tracks.items():
+            if _track_type(t) != "AUDIO":
+                continue
+            lang = ((t or {}).get("language") or "").lower()
+            name = ((t or {}).get("name") or "").lower()
+            if lang.startswith("es") or any(
+                w in name for w in ("español", "espanol", "latino", "spanish")
+            ):
+                pick = int(tid)
+                break
+        if pick is None:
+            return
+        keep = [x for x in cur if _track_type(tracks.get(x)) != "AUDIO"]
+        new = keep + [pick]
+        if new != cur:
+            edit_tracks(mc, new)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def cast_play(
+    url: str,
+    ctype: str,
+    title: str,
+    subs: str | None = None,
+    tracks: list[dict] | None = None,
+    active: list[int] | None = None,
+    metadata: dict | None = None,
+    stream_type: str = "BUFFERED",
+) -> tuple[bool, str]:
+    """LOAD con pistas de subtítulo propias (español/inglés) y audio en español si hay."""
     cast = cast_device()
     if cast is None:
         return False, "chromecast offline"
-    extra = {}
-    if subs:
-        extra = {"subtitles": subs, "subtitles_lang": "es-MX", "subtitles_mime": "text/vtt"}
+    media = {
+        "contentId": url,
+        "streamType": stream_type,
+        "contentType": ctype,
+        "metadata": metadata or {"metadataType": 0, "title": title},
+    }
+    tr = tracks
+    if tr is None and subs:
+        tr = [sub_track(1, "es-MX", "Español", subs)]
+        if active is None:
+            active = [1]
+    if tr:
+        media["tracks"] = tr
+        media["textTrackStyle"] = {
+            "backgroundColor": "#00000000",
+            "edgeType": "OUTLINE",
+            "edgeColor": "#000000FF",
+            "fontScale": 1.0,
+        }
+    msg = {
+        "type": "LOAD",
+        "media": media,
+        "autoplay": True,
+        "currentTime": 0,
+        "customData": {},
+        "activeTrackIds": active or [],
+    }
     try:
-        cast.media_controller.play_media(url, ctype, title=title, **extra)
+        cast.media_controller.send_message(msg, inc_session_id=True)
     except Exception as exc:  # noqa: BLE001
         global CAST
         CAST = None
@@ -248,10 +416,72 @@ def cast_play(url: str, ctype: str, title: str, subs: str | None = None) -> tupl
         time.sleep(2)
         st = cast.media_controller.status
         if st.player_state in ("PLAYING", "BUFFERING"):
+            time.sleep(1)
+            auto_es_audio(cast)
             return True, st.player_state
         if st.idle_reason == "ERROR":
             return False, "load failed"
     return True, "loading"
+
+
+def cast_track(kind: str, track_id: int) -> tuple[bool, str]:
+    """Prende/apaga una pista (text=subtítulos, audio=voz) sin recargar el video."""
+    cast = cast_device()
+    if cast is None:
+        return False, "chromecast offline"
+    mc = cast.media_controller
+    st = fresh_status(cast)
+    if st.media_session_id is None:
+        return False, "nada reproduciéndose"
+    tracks = dict(track_list(st))
+    want = "TEXT" if kind == "text" else "AUDIO"
+    cur = current_tracks(st)
+    new = [x for x in cur if _track_type(tracks.get(x)) != want]
+    if track_id:
+        new.append(int(track_id))
+    ok, msg = edit_tracks(mc, new)
+    if not ok:
+        return False, msg
+    time.sleep(1.0)
+    try:
+        mc.update_status()
+    except Exception:  # noqa: BLE001
+        pass
+    time.sleep(0.8)
+    return True, "ok"
+
+
+def now_state() -> dict:
+    """Lo que la tele está haciendo ahora: tiempo, pistas, volumen."""
+    cast = cast_device(wait=4)
+    if cast is None:
+        return {"ok": True, "online": False, "state": None}
+    st = fresh_status(cast, wait=1.0)
+    cur = current_tracks(st)
+    text = tracks_of(st, "TEXT")
+    audio = tracks_of(st, "AUDIO")
+    vol = None
+    try:
+        vol = cast.status.volume_level
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "ok": True,
+        "online": True,
+        "state": st.player_state,
+        "title": st.title or "",
+        "time": float(st.adjusted_current_time or st.current_time or 0),
+        "duration": float(st.duration or 0),
+        "seekable": bool(st.supports_seek),
+        "text": text,
+        "audio": audio,
+        "curText": [t["id"] for t in text if t["id"] in cur],
+        "curAudio": [t["id"] for t in audio if t["id"] in cur],
+        "voice": LAST_PLAY.get("playing_audio") or "",
+        "voice_src": LAST_PLAY.get("audio_src") or "",
+        "can_voice": bool(LAST_PLAY.get("imdb") or LAST_PLAY.get("en")),
+        "vol": None if vol is None else round(vol * 100),
+    }
 
 
 GUESS_TYPE = {
@@ -303,6 +533,37 @@ def probe(url: str, referer: str = "", ua: str = "") -> dict:
         return {"ok": False, "error": str(exc)}
 
 
+def play_source(imdb: str, en: str, kind: str, season: int, episode: int,
+                audio: str = "es") -> dict:
+    """Resuelve el video. audio='es' intenta doblaje latino; si no hay, inglés + subs.
+
+    lookmovie aporta los subtítulos de español (y sirve de respaldo); embed69 aporta
+    la voz latina. Se piden los dos a la vez para no pagar dos veces la espera.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    want_es = (audio or "es").lower().startswith("es")
+    s_arg = season if kind == "show" else 0
+    e_arg = episode if kind == "show" else 0
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_lm = pool.submit(lm.play, imdb, en, kind, season, episode)
+        f_lat = pool.submit(lat.resolve, imdb, s_arg, e_arg) if want_es else None
+        res = f_lm.result()
+        voice = f_lat.result() if f_lat else {"ok": False, "error": "pediste el audio original"}
+    res = dict(res)
+    if want_es and voice.get("ok"):
+        res["play_url"] = voice["url"]
+        res["referer"] = voice.get("referer") or ""
+        res["audio_lang"] = "es"
+        res["audio_src"] = voice.get("server") or "embed69"
+    else:
+        res["play_url"] = res["url"]
+        res["audio_lang"] = "en"
+        res["audio_src"] = "lookmovie"
+        res["audio_note"] = "" if not want_es else (voice.get("error") or "sin doblaje latino")
+    return res
+
+
 def chromecast_input() -> str:
     """Qué HDMI trae el Chromecast: los dos pueden llamarse igual en el menú."""
     try:
@@ -336,8 +597,17 @@ def cast_control(action: str, value: float) -> tuple[bool, str]:
         mc.pause()
     elif action == "stop":
         mc.stop()
-    elif action == "seek":
-        mc.seek(value)
+    elif action == "toggle":
+        if mc.status.player_state == "PLAYING":
+            mc.pause()
+        else:
+            mc.play()
+    elif action in ("seek", "seekto"):
+        mc.seek(max(0.0, value))
+    elif action in ("seekrel", "fw", "back"):
+        delta = value if action == "seekrel" else (value or 10) * (1 if action == "fw" else -1)
+        base = mc.status.adjusted_current_time or mc.status.current_time or 0
+        mc.seek(max(0.0, base + delta))
     elif action == "vol":
         cast.set_volume(max(0.0, min(1.0, value)))
     else:
@@ -546,6 +816,27 @@ button.big{font-size:16px;padding:15px 14px}
 .where.free{border-color:var(--ok);background:#0c2a1b;color:#8ff0bd;font-weight:600}
 .ep{display:flex;gap:10px;margin-top:10px;align-items:center;font-size:13px;color:var(--muted)}
 .ep input{width:64px;background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:9px;font-size:15px;text-align:center}
+/* control remoto */
+#tv{position:fixed;inset:0;background:var(--bg);z-index:65;display:none;overflow-y:auto;padding:0 16px 40px}
+#tv.on{display:block}
+#tv .top{display:flex;align-items:center;gap:10px;position:sticky;top:0;background:var(--bg);padding:12px 0;border-bottom:1px solid var(--line);margin:0 -16px 0;padding-left:16px;padding-right:16px;z-index:5}
+#tv .name{font-size:16px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tv .nowtitle{font-size:20px;font-weight:700;margin:18px 0 2px;line-height:1.25}
+#tv .nowsub{color:var(--muted);font-size:13px;min-height:18px}
+.times{display:flex;justify-content:space-between;color:var(--muted);font-size:12px;margin-top:-4px}
+.tvrow{display:flex;gap:10px;margin:20px 0 4px;align-items:stretch;justify-content:center}
+.rbtn{flex:1;background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:14px;padding:14px 8px;font-size:20px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}
+.rbtn small{font-size:10px;color:var(--muted);font-weight:600;letter-spacing:.3px}
+.rbtn.big{flex:1.25;background:var(--acc);border-color:var(--acc);font-size:28px;padding:8px}
+.rbtn:active{filter:brightness(1.3)}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:2px 0 8px}
+.chips button{border:1px solid var(--line);background:var(--card);color:var(--muted);border-radius:11px;padding:10px 13px;font-size:13px;font-weight:600}
+.chips button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.chips button b{font-size:11px;opacity:.7;margin-left:2px}
+.epgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(44px,1fr));gap:7px;margin:6px 0 2px}
+.epgrid button{background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:12px 0;font-size:14px;font-weight:600}
+.epgrid button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.eplab{color:var(--muted);font-size:13px;margin:10px 0 4px}
 nav{position:fixed;bottom:0;left:0;right:0;background:#07080df2;border-top:1px solid var(--line);display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom));z-index:30}
 nav a{flex:1;text-align:center;font-size:10px;color:var(--muted);padding:6px 0;border-radius:9px;letter-spacing:.3px}
 nav a.on{color:var(--txt);background:#131826}
@@ -553,6 +844,10 @@ nav a span{display:block;font-size:19px;line-height:1.25}
 #toast{position:fixed;left:50%;bottom:86px;transform:translateX(-50%) translateY(16px);background:#1a2032;border:1px solid var(--line);padding:10px 16px;border-radius:12px;font-size:13px;opacity:0;transition:.22s;pointer-events:none;z-index:70;max-width:86%;text-align:center}
 #toast.on{opacity:1;transform:translateX(-50%)}
 input[type=range]{width:100%;accent-color:var(--acc)}
+
+.chips.prefs{flex-wrap:wrap;align-items:center;margin:2px 0 10px}
+.chips.prefs .plab{font-size:12px;opacity:.65;margin:0 4px 0 0}
+.chips.prefs .plab+.plab{margin-left:10px}
 </style></head><body>
 
 <header>
@@ -578,6 +873,9 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 <section id="s-tele">
   <h2>En la tele</h2>
   <div id="playing" class="hint">nada reproduciéndose</div>
+  <div class="row">
+    <button class="b pri big" onclick="abrirTV()">🎛 Control remoto</button>
+  </div>
   <div class="row">
     <button class="b" onclick="ctl('pause')">⏸</button>
     <button class="b" onclick="ctl('play')">▶</button>
@@ -609,6 +907,29 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 </div>
 
 <div id="sheet"></div>
+
+<div id="tv">
+  <div class="top"><button class="back" onclick="cerrarTV()">‹</button>
+    <div class="name">Control remoto</div></div>
+  <div class="nowtitle" id="tvTitle">—</div>
+  <div class="nowsub" id="tvSub"></div>
+  <input id="tvSeek" type="range" min="0" max="1000" value="0" oninput="tvDrag(this)" onchange="tvSeek(this)">
+  <div class="times"><span id="tvT">0:00</span><span id="tvD">0:00</span></div>
+  <div class="tvrow">
+    <button class="rbtn" onclick="seekRel(-10)">⏪<small>10 SEG</small></button>
+    <button class="rbtn big" id="tvPlay" onclick="tvToggle()">⏸</button>
+    <button class="rbtn" onclick="seekRel(10)">⏩<small>10 SEG</small></button>
+  </div>
+  <h2>Voz</h2>
+  <div class="chips" id="tvVoice"></div>
+  <h2>Subtítulos</h2>
+  <div class="chips" id="tvSubs"></div>
+  <h2>Pista de audio</h2>
+  <div class="chips" id="tvAudio"></div>
+  <h2>Volumen</h2>
+  <input id="tvVol" type="range" min="0" max="100" value="100" onchange="setVol(this.value/100)">
+</div>
+
 <nav>
   <a class="on" data-s="inicio" onclick="tab(this)"><span>🏠</span>Inicio</a>
   <a data-s="buscar" onclick="tab(this)"><span>🔎</span>Buscar</a>
@@ -625,6 +946,7 @@ function tab(a){$('#cat').className='';document.querySelectorAll('nav a').forEac
   document.querySelectorAll('section').forEach(s=>s.classList.remove('on'));$('#s-'+a.dataset.s).classList.add('on');window.scrollTo(0,0)}
 
 let SERVICES=[], PICKED=[], FEED=[], RESULTS=[];
+let SEL_AUDIO='es', SEL_SUBS='es';
 let CAT={svc:'',name:'',items:[],total:0,off:0,q:'',busy:false};
 
 function card(it,which,i){
@@ -730,51 +1052,112 @@ function repintar(){
 }
 
 // ---------------------------------------------------------------- detalle --
+let SEL={s:1,e:1}, EPDATA=[];
 function abrir(it,which,i){
   const sh=$('#sheet');sh.className='on';
-  const kinds=(it.type==='SHOW')?'SHOW':'MOVIE';
+  const isShow=it.type==='SHOW';
   const where=(it.offers||[]).slice(0,3).map(o=>`<span class="where${o.type==='FREE'||o.type==='ADS'?' free':''}">${esc(o.provider)}</span>`).join('');
+  SEL={s:1,e:1};EPDATA=[];
   sh.innerHTML=`<button class="x" onclick="cerrar()">×</button>
     <div class="hero">${it.poster?`<img src="${esc(it.poster)}" alt="">`:''}
       <div><h3>${esc(it.title)}</h3>
-      <div class="meta2">${it.year||''} · ${kinds==='SHOW'?'serie':'película'}</div>
+      <div class="meta2">${it.year||''} · ${isShow?'serie':'película'}</div>
       <div style="margin-top:10px">${where}</div></div></div>
     <p class="ov" id="ov">${esc(it.overview||'')}</p>
-    ${kinds==='SHOW'?`<div class="ep">Temporada <input id="se" type="number" min="1" value="1"> · Capítulo <input id="ep" type="number" min="1" value="1"></div>`:''}
+    ${isShow?'<div id="epbox"></div>':''}
     <div class="row">
-      <button class="b pri big" id="playbtn" onclick="jugar('${which}',${i})">${it.playable===false?'▶ Buscar de todos modos':'▶ Ver ahora'}</button>
+      <div class="chips prefs">
+        <span class="plab">Voz</span>
+        <button data-a="es" class="${SEL_AUDIO==='es'?'on':''}" onclick="setPref('audio','es')">Español</button>
+        <button data-a="orig" class="${SEL_AUDIO==='es'?'':'on'}" onclick="setPref('audio','orig')">Original</button>
+        <span class="plab">Subtítulos</span>
+        <button data-s="es" class="${SEL_SUBS==='es'?'on':''}" onclick="setPref('subs','es')">Español</button>
+        <button data-s="off" class="${SEL_SUBS==='off'?'on':''}" onclick="setPref('subs','off')">Apagados</button>
+      </div>
+      <button class="b pri big" id="playbtn" data-show="${isShow?1:0}" onclick="jugar('${which}',${i})">${it.playable===false?'▶ Buscar de todos modos':'▶ Ver ahora'}</button>
     </div>
     <div class="row">
       <button class="b" onclick="fav(this,'${esc(it.title)}','${esc(it.poster||'')}','${it.year||''}','${it.type||''}')">☆ Mi lista</button>
-    </div>`;
+    </div>
+    <div class="hint" id="audnote"></div>`;
+  if(isShow)cargarEps(it);
+  else $('#audnote').textContent='Audio original · subtítulos en español (o apágalos desde 🎛)';
   if(!it.overview){
     api('/api/title?t='+encodeURIComponent(it.title)).then(r=>{
       if(r.item&&r.item.overview){$('#ov').textContent=r.item.overview;it.overview=r.item.overview}
     });
   }
 }
+async function cargarEps(it){
+  const box=$('#epbox');if(!box)return;
+  box.innerHTML='<div class="hint">leyendo temporadas y capítulos…</div>';
+  const r=await api('/api/episodes?imdb='+encodeURIComponent(it.imdb||'')+'&en='+encodeURIComponent(it.en||it.title));
+  if(!r.ok||!(r.seasons||[]).length){
+    box.innerHTML=`<div class="ep">Temporada <input id="se" type="number" min="1" value="1"> · Capítulo <input id="ep" type="number" min="1" value="1"></div>`;
+    if(r.error)box.insertAdjacentHTML('beforeend',`<div class="hint">${esc(r.error)}</div>`);
+    return;
+  }
+  EPDATA=r.seasons;
+  const tot=EPDATA.reduce((a,x)=>a+x.count,0);
+  box.innerHTML=`<div class="eplab">${EPDATA.length} temporada${EPDATA.length>1?'s':''} · ${tot} capítulo${tot>1?'s':''}</div>
+    <div class="chips" id="seasons">${EPDATA.map(x=>`<button data-s="${x.season}" onclick="pickSeason(${x.season})">T${x.season}<b>${x.count}</b></button>`).join('')}</div>
+    <div class="eplab" id="eplab2"></div>
+    <div class="epgrid" id="epgrid"></div>`;
+  pickSeason(EPDATA[0].season);
+}
+function pickSeason(s){
+  const x=EPDATA.find(y=>y.season===s);if(!x)return;
+  SEL={s:s,e:x.episodes[0]};
+  document.querySelectorAll('#seasons button').forEach(b=>b.classList.toggle('on',+b.dataset.s===s));
+  $('#eplab2').textContent='Capítulos de la temporada '+s;
+  $('#epgrid').innerHTML=x.episodes.map(e=>`<button data-e="${e}" class="${e===SEL.e?'on':''}" onclick="pickEp(${e})">${e}</button>`).join('');
+  paintPlayBtn();
+}
+function pickEp(e){
+  SEL.e=e;
+  document.querySelectorAll('#epgrid button').forEach(b=>b.classList.toggle('on',+b.dataset.e===e));
+  paintPlayBtn();
+}
+function paintPlayBtn(){
+  const b=$('#playbtn');if(!b)return;
+  if(b.dataset.show==='1'&&EPDATA.length)b.textContent=`▶ Ver T${SEL.s}E${SEL.e}`;
+}
 function detalle(which,i){
   const it=(which==='cat'?CAT.items:which==='fem'?FEED:RESULTS)[i];
   if(it)abrir(it,which,i);
 }
 function cerrar(){$('#sheet').className=''}
+function setPref(kind,val){
+  if(kind==='audio')SEL_AUDIO=val; else SEL_SUBS=val;
+  document.querySelectorAll('#sheet .prefs button').forEach(b=>{
+    if(kind==='audio'&&b.dataset.a)b.classList.toggle('on',b.dataset.a===val);
+    if(kind==='subs'&&b.dataset.s)b.classList.toggle('on',b.dataset.s===val);
+  });
+  if(kind==='subs'&&SEL_SUBS==='es'&&SEL_AUDIO==='es')toast('con voz en español no hacen falta los subtítulos');
+}
 
 async function jugar(which,i){
   const it=(which==='cat'?CAT.items:which==='fem'?FEED:RESULTS)[i];
   if(!it)return;
   const btn=$('#playbtn');
   const kind=it.type==='SHOW'?'show':'movie';
-  const season=kind==='show'?+($('#se')||{}).value||1:1;
-  const episode=kind==='show'?+($('#ep')||{}).value||1:1;
+  let season=1, episode=1;
+  if(kind==='show'){
+    if(EPDATA.length){season=SEL.s;episode=SEL.e}
+    else{season=+((($('#se')||{}).value)||1);episode=+((($('#ep')||{}).value)||1)}
+  }
   btn.disabled=true;btn.textContent='buscando…';
   toast('buscando en la videoteca…');
-  const r=await api('/api/play',{imdb:it.imdb||'',en:it.en||it.title,title:it.title,kind,season,episode});
+  const r=await api('/api/play',{imdb:it.imdb||'',en:it.en||it.title,title:it.title,kind,season,episode,audio:SEL_AUDIO,subs:SEL_SUBS});
   btn.disabled=false;
   if(r.ok){
     it.playable=true;
     btn.textContent='▶ Ver ahora';
-    toast('▶ en la tele: '+it.title+(kind==='show'?` T${season}E${episode}`:''));
-    cerrar();refresh();
+    const ep=r.ep_title?` · ${r.ep_title}`:'';
+    toast('▶ en la tele: '+it.title+(kind==='show'?` T${r.season||season}E${r.episode||episode}`:'')+ep);
+    if(kind==='show'&&r.missing)toast('ojo: T'+season+'E'+episode+' no está, puse el primero que hay');
+    if(r.audio_note)setTimeout(()=>toast('sin doblaje latino en este título: va en inglés con subtítulos'),1200);
+    cerrar();refresh();setTimeout(abrirTV,600);
   }else{
     it.playable=false;
     btn.textContent='▶ Buscar de todos modos';
@@ -803,6 +1186,55 @@ async function castear(){
   const r=await api('/api/castlink',{url:u,title:u.split('/').pop().slice(0,60)});
   toast(r.ok?'▶ reproduciendo':'falló: '+(r.error||r.msg||''));refresh();
 }
+// ------------------------------------------------------- control remoto --
+let NOWN={},TVT=null,DRAG=false;
+function fmt(s){s=Math.max(0,Math.round(s||0));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;
+  return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(x).padStart(2,'0')}
+async function abrirTV(){$('#tv').className='on';await pintaTV();if(TVT)clearInterval(TVT);TVT=setInterval(pintaTV,2500)}
+function cerrarTV(){$('#tv').className='';if(TVT)clearInterval(TVT);TVT=null}
+async function pintaTV(){
+  const r=await api('/api/now');NOWN=r||{};
+  if(!r.online){$('#tvTitle').textContent='la tele no responde';$('#tvSub').textContent='';return}
+  $('#tvTitle').textContent=r.title||'nada reproduciéndose';
+  const aEs=(r.curAudio||[]).map(id=>(r.audio||[]).find(a=>a.id===id)).some(a=>a&&(a.lang||'').startsWith('es'));
+  const st=r.state||'';
+  const vozLbl=({es:'voz español latino',en:'voz original (inglés)'})[r.voice]||'';
+  $('#tvSub').textContent=st?[st,r.paused?'pausado':'',vozLbl].filter(Boolean).join(' · '):'';
+  $('#tvPlay').textContent=(st==='PLAYING')?'⏸':'▶';
+  const d=r.duration||0;
+  $('#tvD').textContent=fmt(d);
+  if(!DRAG){$('#tvSeek').value=d?Math.round((r.time||0)/d*1000):0;$('#tvT').textContent=fmt(r.time)}
+  if(r.vol!=null)$('#tvVol').value=r.vol;
+  const curT=r.curText||[];
+  $('#tvSubs').innerHTML=(r.text||[]).map(t=>`<button class="${curT.includes(t.id)?'on':''}" onclick="setTrack('text',${t.id})">${esc(t.name)}</button>`).join('')
+    +`<button class="${curT.length?'':'on'}" onclick="setTrack('text',0)">Apagados</button>`;
+  if(r.can_voice){
+    $('#tvVoice').innerHTML=[['es','Español'],['orig','Original']]
+      .map(([k,l])=>`<button class="${(r.voice||'en')===(k==='es'?'es':'en')?'on':''}" onclick="setVoice('${k}')">${l}</button>`).join('');
+  } else { $('#tvVoice').innerHTML='<span class="hint">pon algo para elegir la voz</span>'; }
+  const curA=r.curAudio||[];
+  $('#tvAudio').innerHTML=(r.audio||[]).length
+    ? (r.audio||[]).map(t=>`<button class="${curA.includes(t.id)?'on':''}" onclick="setTrack('audio',${t.id})">${esc(t.name)}</button>`).join('')
+    +`<button class="${curA.length?'':'on'}" onclick="setTrack('audio',0)">Original</button>`
+    : '<span class="hint">esta copia trae una sola pista de audio</span>';
+}
+async function setVoice(lang){
+  toast('buscando la voz…');
+  const r=await api('/api/voice',{lang});
+  toast(r.ok?(r.audio_lang==='es'?'voz en español':'voz original'):(r.error||r.msg||'no hay doblaje para este título'));
+  setTimeout(pintaTV,1200);
+}
+async function setTrack(kind,id){
+  const r=await api('/api/track',{kind,id});
+  toast(r.ok?(kind==='text'?(id?'subtítulos puestos':'subtítulos apagados'):'audio cambiado'):(r.msg||r.error||'no jaló'));
+  setTimeout(pintaTV,700);
+}
+async function seekRel(d){const r=await api('/api/control',{action:'seekrel',value:d});if(!r.ok)toast(r.error||'');else toast(d>0?'+10 s':'−10 s');setTimeout(pintaTV,900)}
+async function tvToggle(){const r=await api('/api/control',{action:'toggle',value:0});if(!r.ok)toast(r.error||'');setTimeout(pintaTV,700)}
+function tvDrag(el){DRAG=true;const d=NOWN.duration||0;$('#tvT').textContent=fmt(d?el.value/1000*d:0)}
+function tvSeek(el){DRAG=false;const d=NOWN.duration||0;if(!d){pintaTV();return}
+  api('/api/control',{action:'seekto',value:el.value/1000*d}).then(()=>setTimeout(pintaTV,1200))}
+function setVol(v){api('/api/control',{action:'vol',value:v})}
 async function refresh(){
   const s=await api('/api/state');
   const m=(s.dongle&&s.dongle.media)||{};
@@ -992,18 +1424,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/apps":
             self._json({"ok": True, "apps": roku_apps()})
             return
+        if path == "/api/now":
+            self._json(now_state())
+            return
+        if path == "/api/episodes":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            imdb = (q.get("imdb") or [""])[0].strip()
+            en = (q.get("en") or [""])[0].strip()
+            try:
+                seasons = lm.seasons(imdb, en)
+                self._json({"ok": True, "seasons": seasons})
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "error": str(exc)[:120]})
+            return
         if path == "/api/state":
-            cast = cast_device(wait=3)
-            media = {"state": None, "title": None}
-            online = False
-            if cast is not None:
-                try:
-                    st = cast.media_controller.status
-                    media = {"state": st.player_state, "title": st.title}
-                    online = True
-                except Exception:  # noqa: BLE001
-                    pass
-            self._json({"dongle": {"online": online, "media": media}, "tv": {"input": tv_input()}})
+            now = now_state()
+            media = {"state": now.get("state"), "title": now.get("title")}
+            self._json(
+                {
+                    "dongle": {"online": bool(now.get("online")), "media": media},
+                    "tv": {"input": tv_input()},
+                }
+            )
             return
         self.send_error(404)
 
@@ -1019,6 +1461,54 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/control":
             ok, msg = cast_control(body.get("action", ""), float(body.get("value") or 0))
             self._json({"ok": ok, "msg": msg})
+            return
+        if path == "/api/voice":
+            want = "es" if (body.get("lang") or "").lower().startswith("es") else "orig"
+            with PLAY_LOCK:
+                last = dict(LAST_PLAY)
+            if not last.get("imdb") and not last.get("en"):
+                self._json({"ok": False, "error": "todavía no has puesto nada"})
+                return
+            try:
+                res = play_source(
+                    last.get("imdb", ""), last.get("en", ""), last.get("kind", "movie"),
+                    int(last.get("season") or 1), int(last.get("episode") or 1), want,
+                )
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "error": str(exc)[:120]})
+                return
+            got_es = res.get("audio_lang") == "es"
+            if want == "es" and not got_es:
+                self._json({"ok": False, "error": res.get("audio_note") or "sin doblaje latino"})
+                return
+            purl = proxied(res["play_url"], res.get("referer") or "")
+            name = last.get("title") or res.get("title") or "Kubo"
+            sub_url = res["subs"][0]["url"] if res.get("subs") else ""
+            tracks = [sub_track(1, "es-MX", "Español", proxied(sub_url))] if sub_url else []
+            on = bool(tracks) and not str(last.get("subs", "es")).lower().startswith("off")
+            md: dict = {"metadataType": 2 if last.get("kind") == "show" else 1, "title": name}
+            if last.get("kind") == "show":
+                md.update({"seriesTitle": name, "season": int(last.get("season") or 1),
+                           "episode": int(res.get("real_episode") or last.get("episode") or 1)})
+                if res.get("ep_title"):
+                    md["subtitle"] = res["ep_title"]
+            ok, msg = cast_play(purl, guess_type(res["play_url"]), name, tracks=tracks,
+                                active=[1] if on else [], metadata=md)
+            if ok:
+                with PLAY_LOCK:
+                    LAST_PLAY["playing_audio"] = res.get("audio_lang") or "en"
+                    LAST_PLAY["audio_src"] = res.get("audio_src") or ""
+            self._json({"ok": ok, "msg": msg, "audio_lang": res.get("audio_lang"),
+                        "src": res.get("audio_src"), "note": res.get("audio_note") or ""})
+            return
+        if path == "/api/track":
+            kind = "audio" if (body.get("kind") or "").lower() == "audio" else "text"
+            try:
+                tid = int(body.get("id") or 0)
+            except (TypeError, ValueError):
+                tid = 0
+            ok, msg = cast_track(kind, tid)
+            self._json({"ok": ok, "msg": msg, "now": now_state() if ok else None})
             return
         if path == "/api/roku/key":
             self._json({"ok": roku(f"/keypress/{body.get('key', 'Home')}")})
@@ -1056,16 +1546,76 @@ class Handler(BaseHTTPRequestHandler):
                 season, episode = 1, 1
             name = (body.get("title") or en or "Kubo").strip()
             try:
-                res = lm.play(imdb, en, kind, season, episode)
+                res = play_source(imdb, en, kind, season, episode, body.get("audio") or "es")
             except Exception as exc:  # noqa: BLE001
                 self._json({"ok": False, "error": str(exc)[:120]})
                 return
-            purl = proxied(res["url"], res.get("referer") or "")
-            label = name + (f" T{season}E{episode}" if kind == "show" else "")
-            es_sub = next((x["url"] for x in res["subs"] if x["es"]), "")
-            ok, msg = cast_play(purl, guess_type(res["url"]), label, proxied(es_sub) if es_sub else None)
+            purl = proxied(res["play_url"], res.get("referer") or "")
+            real_ep = res.get("real_episode") or episode
+            ep_title = res.get("ep_title") or ""
+            tracks: list[dict] = []
+            for x in res["subs"]:
+                lang = (x["lang"] or "").lower()
+                if x["es"]:
+                    pair = ("es-MX", "Español")
+                elif lang.startswith("english") or lang.startswith("en"):
+                    pair = ("en-US", "Inglés")
+                else:
+                    continue
+                if any(t["language"] == pair[0] for t in tracks):
+                    continue
+                tracks.append(sub_track(len(tracks) + 1, pair[0], pair[1], proxied(x["url"])))
+                if len(tracks) >= 2:
+                    break
+            md: dict = {"metadataType": 2 if kind == "show" else 1, "title": name}
+            if kind == "show":
+                md.update({"seriesTitle": name, "season": int(season), "episode": int(real_ep)})
+                if ep_title:
+                    md["subtitle"] = ep_title
+            subs_want = (body.get("subs") or "es").lower()
+            start_active = [tracks[0]["trackId"]] if (tracks and not subs_want.startswith("off")) else []
+            ok, msg = cast_play(
+                purl,
+                guess_type(res["play_url"]),
+                name,
+                tracks=tracks,
+                active=start_active,
+                metadata=md,
+            )
+            label = name + (f" T{season}E{real_ep}" if kind == "show" else "")
             if ok:
-                self._json({"ok": True, "msg": msg, "url": purl, "subs": [x["url"] for x in res["subs"] if x["es"]][:2]})
+                with PLAY_LOCK:
+                    LAST_PLAY.update(
+                        {
+                            "imdb": imdb,
+                            "en": en,
+                            "kind": kind,
+                            "season": season,
+                            "episode": real_ep,
+                            "title": name,
+                            "audio": (body.get("audio") or "es"),
+                            "subs": subs_want,
+                            "playing_audio": res.get("audio_lang") or "en",
+                            "audio_src": res.get("audio_src") or "",
+                        }
+                    )
+                self._json(
+                    {
+                        "ok": True,
+                        "msg": msg,
+                        "url": purl,
+                        "title": label,
+                        "season": season if kind == "show" else None,
+                        "episode": real_ep if kind == "show" else None,
+                        "ep_title": ep_title,
+                        "missing": bool(res.get("missing")),
+                        "audio_lang": res.get("audio_lang"),
+                        "audio_src": res.get("audio_src"),
+                        "audio_note": res.get("audio_note") or "",
+                        "subs": [t["name"] for t in tracks],
+                        "subs_on": bool(start_active),
+                    }
+                )
             else:
                 self._json({"ok": False, "error": msg})
             return

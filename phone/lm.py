@@ -183,11 +183,32 @@ def _storage(html: str, var: str) -> dict:
 
 
 def _episodes(blob: str) -> list[dict]:
+    """Un dict por capítulo del show_storage: {id, season, episode, title}.
+
+    El blob es un objeto por capítulo ({title: '…', index: '0', episode: '1',
+    id_episode: 2423, season: '1'}), así que se parsea bloque por bloque: con
+    un regex que cruce bloques se emparejaba el id de un capítulo con el
+    número del siguiente (T1E1 daba E2).
+    """
     out = []
-    for m in re.finditer(
-        r"id_episode:\s*(\d+).*?episode:\s*'(\d+)'.*?season:\s*'(\d+)'", blob, re.S
-    ):
-        out.append({"id": m.group(1), "episode": int(m.group(2)), "season": int(m.group(3))})
+    for m in re.finditer(r"\{[^{}]*\}", blob):
+        block = m.group(0)
+        if "id_episode" not in block:
+            continue
+        sn = re.search(r"season:\s*'?(\d+)'?", block)
+        ep = re.search(r"(?<!id_)episode:\s*'?(\d+)'?", block)
+        idm = re.search(r"id_episode:\s*'?(\d+)'?", block)
+        if not (sn and ep and idm):
+            continue
+        ti = re.search(r"title:\s*'((?:[^'\\]|\\.)*)'", block)
+        out.append(
+            {
+                "id": idm.group(1),
+                "season": int(sn.group(1)),
+                "episode": int(ep.group(1)),
+                "title": (ti.group(1) if ti else "").replace("\\'", "'"),
+            }
+        )
     return out
 
 
@@ -233,6 +254,9 @@ def stream(slug: str, kind: str = "movie", season: int = 1, episode: int = 1) ->
     if not st.get("hash"):
         raise RuntimeError("sin hash de reproducción")
 
+    ep_title = ""
+    real_ep = episode
+    missing = False
     if kind == "movie":
         acc = _json(
             f"{BASE}/api/v1/security/movie-access?id_movie={st.get('id_movie')}"
@@ -242,10 +266,13 @@ def stream(slug: str, kind: str = "movie", season: int = 1, episode: int = 1) ->
     else:
         eps = _episodes(st.get("_blob") or "")
         want = [e for e in eps if e["season"] == int(season) and e["episode"] == int(episode)]
+        missing = not want
         if not want:
             want = eps[:1]
         if not want:
             raise RuntimeError("sin episodios")
+        ep_title = (want[0].get("title") or "").replace("\\'", "'")
+        real_ep = want[0]["episode"]
         acc = _json(
             f"{BASE}/api/v1/security/episode-access?id_episode={want[0]['id']}"
             f"&hash={st['hash']}&expires={st['expires']}",
@@ -268,8 +295,53 @@ def stream(slug: str, kind: str = "movie", season: int = 1, episode: int = 1) ->
         "title": title,
         "season": season if kind != "movie" else None,
         "episode": episode if kind != "movie" else None,
+        "ep_title": ep_title,
+        "real_episode": None if kind == "movie" else want[0]["episode"],
+        "missing": missing,
         "referer": BASE + "/",
     }
+
+
+def _show_storage(slug: str) -> dict:
+    """La ficha de reproducción de una serie: show_storage con todos los capítulos."""
+    view = f"{BASE}/shows/view/{slug}"
+    html = _get(view)
+    m = re.search(r'href="(/(?:movies|shows)/play/[^"]+)"', html)
+    if not m:
+        raise RuntimeError("sin enlace de reproducción")
+    page = _get(BASE + m.group(1), ref=view)
+    st = _storage(page, "show_storage")
+    if not st.get("hash"):
+        raise RuntimeError("sin hash de reproducción")
+    st["_play_url"] = m.group(1)
+    return st
+
+
+def seasons(imdb: str, title: str = "") -> list[dict]:
+    """Temporadas y capítulos que de verdad hay: [{season, count, episodes:[1,2,…]}]."""
+    key = f"eps:{imdb or _fold(title)}"
+    with _LOCK:
+        hit = cache_read().get(key)
+    if hit and hit.get("ts", 0) > time.time() - 86400 and hit.get("seasons"):
+        return hit["seasons"]
+
+    found = find(imdb, title, "show")
+    if not found:
+        raise RuntimeError("serie no está en la videoteca")
+    st = _show_storage(found["slug"])
+    by: dict[int, set[int]] = {}
+    for e in _episodes(st.get("_blob") or ""):
+        by.setdefault(e["season"], set()).add(e["episode"])
+    out = [
+        {"season": s, "count": len(v), "episodes": sorted(v)}
+        for s, v in sorted(by.items())
+    ]
+    if out:
+        with _LOCK:
+            data = cache_read()
+            data[key] = {"ts": time.time(), "seasons": out}
+            cache_write(data)
+    return out
 
 
 def play(imdb: str, title: str = "", kind: str = "movie", season: int = 1, episode: int = 1) -> dict:
