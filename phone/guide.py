@@ -76,6 +76,43 @@ SHORT = {
 # Orden: primero lo que se ve gratis, luego suscripción, al final renta/compra.
 ORDER = {"FREE": 0, "ADS": 1, "FLATRATE": 2, "RENT": 3, "BUY": 4}
 
+# Escaparates: (shortName de JustWatch, etiqueta, app de la tele, gratis?)
+PROVIDERS = [
+    ("nfx", "Netflix", "12", False),
+    ("mxx", "HBO Max", "61322", False),
+    ("dnp", "Disney+", "291097", False),
+    ("prv", "Prime", "13", False),
+    ("pmp", "Paramount+", None, False),
+    ("atp", "Apple TV", "551012", False),
+    ("vix", "ViX", "552828", True),
+    ("tbv", "Tubi", "41468", True),
+    ("ptv", "Pluto TV", "252585", True),
+    ("plx", "Plex", None, True),
+]
+
+BY_PROVIDER = """
+query B($c: Country!, $l: Language!, $n: Int!, $p: [String!]) {
+  popularTitles(country: $c, first: $n, sortBy: POPULAR, filter: {packages: $p}) {
+    edges {
+      node {
+        objectType
+        content(country: $c, language: $l) {
+          title
+          originalReleaseYear
+          shortDescription
+          posterUrl
+        }
+        offers(country: $c, platform: WEB) {
+          monetizationType
+          standardWebURL
+          package { clearName }
+        }
+      }
+    }
+  }
+}
+"""
+
 POPULAR_QUERY = """
 query P($c: Country!, $l: Language!, $n: Int!) {
   popularTitles(country: $c, first: $n, sortBy: POPULAR) {
@@ -233,7 +270,7 @@ def _shape(edges: list[dict]) -> tuple:
     for e in edges:
         node = e.get("node") or {}
         content = node.get("content") or {}
-        title = content.get("title")
+        title = " ".join((content.get("title") or "").split())
         if not title:
             continue
         offs = offerings(node.get("offers"))
@@ -267,6 +304,28 @@ def trending(n: int = 24) -> list[dict]:
         return [x for x in popular(n) if x["offers"]]
     except Exception:  # noqa: BLE001
         return []
+
+
+@lru_cache(maxsize=32)
+def _provider_cached(short: str, n: int) -> tuple:
+    data = _post({"query": BY_PROVIDER, "variables": {"c": "MX", "l": "es", "n": n, "p": [short]}})
+    edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
+    return _shape(edges)
+
+
+def by_provider(short: str, n: int = 24) -> list[dict]:
+    """Lo más visto *dentro* de una plataforma: el estante de cada servicio."""
+    known = {p[0] for p in PROVIDERS}
+    if short not in known:
+        return []
+    try:
+        return [x for x in _provider_cached(short, n) if x["offers"]]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def provider_list() -> list[dict]:
+    return [{"id": s, "name": name, "app": app, "free": free} for s, name, app, free in PROVIDERS]
 
 
 def warm() -> None:

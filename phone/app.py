@@ -42,6 +42,84 @@ PLUTO_WANTED = ("novela", "series", "cine", "mexic", "drama", "comedia", "retro"
 LOCK = threading.Lock()
 CAST = None
 
+HERE = Path(__file__).resolve().parent
+STATE = HERE / "state.json"
+STATE_LOCK = threading.Lock()
+
+MANIFEST = {
+    "name": "Kubo — dónde verlo",
+    "short_name": "Kubo",
+    "description": "Busca una serie o película, mira en qué app está en México y ábrela en la tele.",
+    "lang": "es-MX",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "orientation": "portrait",
+    "background_color": "#05070c",
+    "theme_color": "#05070c",
+    "icons": [
+        {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+        {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+        {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+    ],
+}
+
+SW = """
+const CACHE='kubo-v1';
+const SHELL=['/','/manifest.webmanifest','/icon-192.png','/icon-512.png'];
+self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()))});
+self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
+self.addEventListener('fetch',e=>{
+  const u=new URL(e.request.url);
+  if(e.request.method!=='GET'||u.pathname.startsWith('/api/'))return;   // la API siempre va a la red
+  e.respondWith(fetch(e.request).then(r=>{const c=r.clone();caches.open(CACHE).then(x=>x.put(e.request,c));return r})
+    .catch(()=>caches.match(e.request).then(m=>m||caches.match('/'))));
+});
+"""
+
+
+def store() -> dict:
+    """Estado pequeño y persistente: mi lista + lo último que abriste."""
+    with STATE_LOCK:
+        try:
+            data = json.loads(STATE.read_text())
+        except Exception:  # noqa: BLE001
+            data = {}
+    data.setdefault("favs", [])
+    data.setdefault("recent", [])
+    return data
+
+
+def store_save(data: dict) -> None:
+    with STATE_LOCK:
+        STATE.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+
+
+def fav_toggle(item: dict) -> dict:
+    data = store()
+    title = (item.get("title") or "").strip()
+    if not title:
+        return data
+    favs = [f for f in data["favs"] if f.get("title") != title]
+    if len(favs) == len(data["favs"]):
+        favs.insert(0, {k: item.get(k) for k in ("title", "year", "type", "poster")})
+        favs = favs[:80]
+    data["favs"] = favs
+    store_save(data)
+    return data
+
+
+def recent_add(item: dict) -> dict:
+    data = store()
+    title = (item.get("title") or "").strip()
+    if not title:
+        return data
+    rec = [r for r in data["recent"] if r.get("title") != title]
+    rec.insert(0, {k: item.get(k) for k in ("title", "year", "type", "poster")})
+    data["recent"] = rec[:20]
+    store_save(data)
+    return data
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import guide  # noqa: E402  (buscador unificado, vive junto a este archivo)
 
@@ -248,6 +326,12 @@ PAGE = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#05070c">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png" sizes="192x192">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="apple-mobile-web-app-title" content="Kubo">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Kubo</title>
 <style>
 :root{--bg:#05070c;--panel:#0f1420;--line:#1e2636;--txt:#f2f5fb;--muted:#8d9ab2;--accent:#6d8cff}
@@ -293,12 +377,23 @@ input.q:focus{border-color:var(--accent)}
 .chip.free{border-color:#2fdc8a55;background:#0e2a1e;color:#8ff0bd}
 .chip.paid{border-color:#6d8cff33}
 .chip:disabled{opacity:.45}
+button.star{background:none;border:0;color:var(--muted);font-size:17px;line-height:1;padding:0 4px;vertical-align:2px}
+button.star.on{color:#ffd166}
 </style></head><body>
 <header><div class="logo">K</div><h1>Kubo</h1>
 <div id="status"><span id="dot" class="dot"></span><span id="statxt">…</span></div></header>
 
 <section id="s-buscar" class="on">
-  <h2>Dónde verlo</h2>
+  <div id="recientesWrap" style="display:none;padding-top:12px">
+    <h2>Recientes</h2>
+    <div class="row" id="recientes"></div>
+  </div>
+  <div style="padding-top:12px">
+    <h2>Mi lista</h2>
+    <div class="row" id="miLista"></div>
+  </div>
+  <h2 style="margin-top:16px">Dónde verlo</h2>
+  <div class="row" id="provs" style="margin-bottom:10px"></div>
   <input id="q" class="q" type="search" enterkeyhint="search" placeholder="película o serie en español…"
     onkeydown="if(event.key==='Enter'){this.blur();buscar()}">
   <div class="row" style="margin-top:9px">
@@ -399,22 +494,24 @@ async function play(item){toast('enviando…');const r=await api('/api/cast',{ur
 let buscando=null;
 function sugerir(t){$('#q').value=t;buscar()}
 function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+let VISTOS=[];
 function renderItems(items){
-  const box=$('#res');
+  const box=$('#res');VISTOS=items;
   if(!items.length){box.innerHTML='<p class="hint">Nada por aquí. Prueba con el título en español.</p>';return}
-  box.innerHTML=items.map(it=>{
+  box.innerHTML=items.map((it,i)=>{
     const chips=(it.offers||[]).map(o=>{
       const cls=(o.type==='FREE'||o.type==='ADS')?'chip free':'chip paid';
       const dis=o.app?'':' disabled';
-      const act=o.app?` onclick="abrir('${o.app}')"`:'';
+      const act=o.app?` onclick="abrir('${o.app}',${i})"`:'';
       const tag=(o.type==='ADS'||o.type==='FREE')?' · gratis':'';
       return `<button class="${cls}"${dis}${act}>${esc(o.provider)}${tag}</button>`}).join('');
-    const tv=`<button class="chip" onclick="buscarTV(${esc(JSON.stringify(it.title))})">🔎 buscar en la tele</button>`;
+    const star=FAVS.includes(it.title);
     return `<div class="it">${it.poster?`<img loading="lazy" src="${esc(it.poster)}" alt="">`:''}
-      <div class="meta"><div class="ti">${esc(it.title)}</div>
+      <div class="meta"><div class="ti">${esc(it.title)} <button class="star${star?' on':''}" onclick="fav(${i})" aria-label="mi lista">${star?'★':'☆'}</button></div>
       <div class="yr">${it.year||''} · ${it.type==='SHOW'?'serie':'película'}</div>
       <div>${chips||'<span class="hint" style="padding:0">sin ofertas en México</span>'}</div>
-      <div>${tv}</div></div></div>`}).join('');
+      <div><button class="chip" onclick="buscarTV(${esc(JSON.stringify(it.title))})">🔎 buscar en la tele</button></div>
+      </div></div>`}).join('');
 }
 async function buscar(){
   const q=$('#q').value.trim();const box=$('#res');
@@ -427,12 +524,52 @@ async function buscar(){
   catch(e){if(e.name!=='AbortError')box.innerHTML='<p class="hint">sin conexión con el buscador.</p>';return}
   buscando=null;renderItems(r.items||[]);
 }
+let FAVS=[];
+async function loadFavs(){
+  const r=await api('/api/favs');FAVS=(r.items||[]).map(f=>f.title);
+  const box=$('#miLista');
+  if(!box)return;
+  if(!FAVS.length){box.innerHTML='<span class="hint" style="padding:0">todavía nada — toca la ☆ de un título</span>';return}
+  box.innerHTML=(r.items||[]).map(f=>`<button class="chip" onclick="sugerir(${esc(JSON.stringify(f.title))})">★ ${esc(f.title)}</button>`).join('');
+}
+async function fav(i){
+  const it=VISTOS[i];if(!it)return;
+  const r=await api('/api/fav',{title:it.title,year:it.year,type:it.type,poster:it.poster});
+  FAVS=(r.items||[]).map(f=>f.title);
+  toast(FAVS.includes(it.title)?'agregado a mi lista':'quitado de mi lista');
+  renderItems(VISTOS);loadFavs();
+}
 async function popular(){
   const box=$('#res');box.innerHTML='<p class="hint">cargando lo más visto en México…</p>';
   const r=await api('/api/popular');
   renderItems(r.items||[]);
 }
-async function abrir(id){toast('abriendo…');const r=await api('/api/roku/app',{id});toast(r.ok?'abriendo app':'no pude abrirla')}
+let PROVS=[];
+async function loadProvs(){
+  const r=await api('/api/providers');PROVS=r.items||[];
+  const box=$('#provs');if(!box)return;
+  box.innerHTML=PROVS.map(p=>`<button class="chip${p.free?' free':''}" onclick="verProv('${p.id}')">${esc(p.name)}</button>`).join('');
+}
+async function verProv(id){
+  const p=PROVS.find(x=>x.id===id)||{name:id};
+  const box=$('#res');box.innerHTML='<p class="hint">cargando '+esc(p.name)+'…</p>';
+  const r=await api('/api/provider?p='+encodeURIComponent(id));
+  renderItems(r.items||[]);
+}
+async function abrir(id,i){
+  const it=VISTOS[i];
+  toast('abriendo…');
+  const r=await api('/api/roku/app',{id});
+  if(r.ok&&it){api('/api/recent',{title:it.title,year:it.year,type:it.type,poster:it.poster}).then(loadRecent)}
+  toast(r.ok?'abriendo app':'no pude abrirla');
+}
+async function loadRecent(){
+  const r=await api('/api/recent');const box=$('#recientes');if(!box)return;
+  const items=(r.items||[]).slice(0,6);
+  box.innerHTML=items.map(f=>`<button class="chip" onclick="sugerir(${esc(JSON.stringify(f.title))})">${esc(f.title)}</button>`).join('');
+  const w=$('#recientesWrap');if(w)w.style.display=items.length?'block':'none';
+}
+if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').catch(()=>{})}
 async function buscarTV(titulo){toast('buscando en la tele…');const r=await api('/api/roku/search',{q:titulo});toast(r.ok?'búsqueda en la tele':'la tele no respondió')}
 // ---------------------------------------------------------------- resto ----
 async function load(){const c=await api('/api/catalog');const g=$('#cat');if(!g)return;g.innerHTML='';  c.items.forEach(it=>{const b=document.createElement('button');b.className='card';
@@ -448,7 +585,7 @@ async function loadApps(){const r=await api('/api/apps');const box=$('#gratisApp
   const apps=(r.apps||[]).filter(a=>GRATIS.some(n=>a.name.toLowerCase().includes(n.toLowerCase())));
   box.innerHTML='';apps.forEach(a=>{const b=document.createElement('button');b.className='b';
     b.textContent=a.name.split(' - ')[0];b.onclick=()=>{api('/api/roku/app',{id:a.id}).then(()=>toast(a.name))};box.appendChild(b)})}
-popular();loadApps();load();refresh();setInterval(refresh,8000);
+loadFavs();loadRecent();loadProvs();popular();loadApps();load();refresh();setInterval(refresh,8000);
 </script></body></html>
 """
 
@@ -469,11 +606,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
 
-    def _json(self, obj, code: int = 200):
-        payload = json.dumps(obj).encode()
+    def _json(self, obj, code: int = 200, ctype: str = "application/json"):
+        payload = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(payload)
 
@@ -491,8 +629,40 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(payload)
+            return
+        if path in ("/icon-192.png", "/icon-512.png"):
+            f = HERE / path.lstrip("/")
+            if not f.is_file():
+                self.send_error(404, "sin icono")
+                return
+            blob = f.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(blob)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(blob)
+            return
+        if path == "/manifest.webmanifest":
+            self._json(MANIFEST, ctype="application/manifest+json")
+            return
+        if path == "/sw.js":
+            blob = SW.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(blob)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(blob)
+            return
+        if path == "/api/favs":
+            self._json({"ok": True, "items": store()["favs"]})
+            return
+        if path == "/api/recent":
+            self._json({"ok": True, "items": store()["recent"]})
             return
         if path == "/media":
             target = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("p", [None])[0]
@@ -540,6 +710,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/popular":
             self._json({"ok": True, "items": guide.trending(24)})
             return
+        if path == "/api/providers":
+            self._json({"ok": True, "items": guide.provider_list()})
+            return
+        if path == "/api/provider":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            short = (qs.get("p", [""])[0] or "").strip()
+            self._json({"ok": bool(short), "id": short, "items": guide.by_provider(short, 24)})
+            return
         if path == "/api/apps":
             self._json({"ok": True, "apps": roku_apps()})
             return
@@ -576,6 +754,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/roku/app":
             self._json({"ok": roku(f"/launch/{body.get('id', '')}")})
+            return
+        if path == "/api/fav":
+            data = fav_toggle(body)
+            self._json({"ok": True, "items": data["favs"]})
+            return
+        if path == "/api/recent":
+            data = recent_add(body)
+            self._json({"ok": True, "items": data["recent"]})
             return
         if path == "/api/roku/search":
             q = urllib.parse.quote((body.get("q") or "").strip(), safe="")
