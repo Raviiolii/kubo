@@ -25,7 +25,8 @@ from pathlib import Path
 HOME = Path.home()
 ROKU = HOME / "bin/roku"
 ROKU_IP = "192.168.68.101"
-CAST_IP = "192.168.68.110"
+CAST_IP = "192.168.68.110"  # la IP se resuelve en cast_ip(); esto es solo un arranque
+CAST_FIND = HOME / "agent-workspace/bin/castfind.py"
 KODI = "http://[::1]:8080/jsonrpc"
 CATALOG = HOME / "kubo/roku/app/data/catalog.json"
 PLUTO_CACHE = HOME / "agent-workspace/out/castctl/pluto_es.json"
@@ -41,6 +42,28 @@ PLUTO_WANTED = ("novela", "series", "cine", "mexic", "drama", "comedia", "retro"
 
 LOCK = threading.Lock()
 CAST = None
+
+
+def cast_ip() -> str:
+    """El dongle cambia de IP por DHCP: se pregunta a castfind y se cachea 60 s."""
+    global CAST_IP, CAST_IP_AT
+    if time.time() - CAST_IP_AT < 60 and CAST_IP:
+        return CAST_IP
+    try:
+        out = subprocess.run(
+            [sys.executable, str(CAST_FIND), "--json"],
+            capture_output=True, text=True, timeout=40,
+        ).stdout.strip()
+        ip = json.loads(out).get("ip")
+        if ip:
+            CAST_IP = ip
+    except Exception:  # noqa: BLE001
+        pass
+    CAST_IP_AT = time.time()
+    return CAST_IP
+
+
+CAST_IP_AT = 0.0
 
 HERE = Path(__file__).resolve().parent
 STATE = HERE / "state.json"
@@ -144,6 +167,7 @@ def recent_add(item: dict) -> dict:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import guide  # noqa: E402  (buscador unificado, vive junto a este archivo)
+import free  # noqa: E402  (videoteca gratis que sí se reproduce aquí)
 
 
 # ---------------------------------------------------------------- cast ----
@@ -158,7 +182,7 @@ def cast_device(wait: float = 12.0):
                 return CAST
             except Exception:  # noqa: BLE001
                 CAST = None
-        casts, browser = get_chromecasts(known_hosts=[CAST_IP], timeout=6)
+        casts, browser = get_chromecasts(known_hosts=[cast_ip()], timeout=6)
         if not casts:
             browser.stop_discovery()
             return None
@@ -249,7 +273,7 @@ def chromecast_input() -> str:
     try:
         import pychromecast
 
-        casts, browser = pychromecast.get_chromecasts(known_hosts=[CAST_IP], timeout=5)
+        casts, browser = pychromecast.get_chromecasts(known_hosts=[cast_ip()], timeout=5)
         browser.stop_discovery()
         if casts:
             return "tvinput.hdmi1"
@@ -478,6 +502,7 @@ button.star.on{color:#ffd166}
 #sheet .ov{color:var(--muted);font-size:14px;line-height:1.45;margin:10px 0 14px}
 #sheet .x{position:absolute;right:14px;top:12px;font-size:22px;background:none;border:0;color:var(--txt)}
 .chip.free{font-weight:600}
+.it .ov2{color:var(--muted);font-size:12px;line-height:1.35;margin:2px 0 6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 </style></head><body>
 <header><div class="logo">K</div><h1>Kubo</h1>
 <div id="status"><span id="dot" class="dot"></span><span id="statxt">…</span></div></header>
@@ -501,6 +526,19 @@ button.star.on{color:#ffd166}
     <button class="b" onclick="sugerir('películas')">Películas</button>
   </div>
   <div id="res" style="margin-top:6px"><p class="hint">cargando lo más visto en México…</p></div>
+</section>
+
+<section id="s-ver">
+  <h2>Series y películas gratis</h2>
+  <input id="fq" class="q" type="search" enterkeyhint="search" placeholder="buscar en la videoteca gratis…"
+    onkeydown="if(event.key==='Enter'){this.blur();verFree()}">
+  <div class="row" style="margin-top:9px">
+    <button class="b pri" onclick="verFree()">Buscar</button>
+    <button class="b" onclick="verFree('','movie')">Películas</button>
+    <button class="b" onclick="verFree('','series')">Series</button>
+  </div>
+  <div id="fstats" class="hint" style="padding:8px 0"></div>
+  <div id="flist"></div>
 </section>
 
 <section id="s-cast">
@@ -587,6 +625,7 @@ button.star.on{color:#ffd166}
 
 <nav>
   <a class="on" data-s="buscar" onclick="tab(this)"><span class="ico">🔎</span>Buscar</a>
+  <a data-s="ver" onclick="tab(this)"><span class="ico">▶️</span>Ver</a>
   <a data-s="cast" onclick="tab(this)"><span class="ico">📡</span>Cast</a>
   <a data-s="tv" onclick="tab(this)"><span class="ico">📺</span>Tele</a>
   <a data-s="roku" onclick="tab(this)"><span class="ico">🎛️</span>Roku</a>
@@ -599,6 +638,37 @@ function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clea
 async function api(p,body){const r=await fetch(p,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return r.json().catch(()=>({}))}
 function tab(a){document.querySelectorAll('nav a').forEach(x=>x.classList.remove('on'));a.classList.add('on');
   document.querySelectorAll('section').forEach(s=>s.classList.remove('on'));$('#s-'+a.dataset.s).classList.add('on');refresh()}
+async function verFree(q,only){
+  if(q===undefined)q=$('#fq').value.trim();
+  const box=$('#flist');
+  box.innerHTML='<p class="hint">buscando…</p>';
+  const r=await api('/api/free?q='+encodeURIComponent(q||'')+'&only='+(only||'')+'&n=60');
+  const st=r.stats||{};
+  $('#fstats').textContent=`${st.total||0} títulos en la videoteca · ${st.movies||0} películas · ${st.series||0} series`;
+  const items=r.items||[];
+  if(!items.length){box.innerHTML='<p class="hint">nada con ese nombre.</p>';return}
+  box.innerHTML=items.map((it,i)=>`<div class="it">
+    ${it.poster?`<img loading="lazy" src="${esc(it.poster)}" alt="">`:'<img alt="">'}
+    <div class="meta"><div class="ti">${esc(it.name)}</div>
+      <div class="yr">${it.type==='series'?'serie':'película'}${it.duration?' · '+Math.round(it.duration/60000)+' min':''}${it.genre?' · '+esc(it.genre):''}</div>
+      <div class="ov2">${esc((it.summary||'').slice(0,120))}</div>
+      <div><button class="chip free" onclick="verPlay(${i})">▶ Ver aquí</button></div>
+    </div></div>`).join('');
+  window.FREE=items;
+}
+async function verPlayId(id){
+  toast('mandando a la tele…');
+  const r=await api('/api/free/play',{id});
+  toast(r.ok?'reproduciendo':'falló: '+(r.error||r.msg||''));
+  if(r.ok)refresh();
+}
+async function verPlay(i){
+  const it=(window.FREE||[])[i];if(!it)return;
+  toast('mandando a la tele…');
+  const r=await api('/api/free/play',{id:it.id});
+  toast(r.ok?'▶ '+it.name:'falló: '+(r.error||r.msg||''));
+  if(r.ok)refresh();
+}
 async function pegar(){
   try{const t=await navigator.clipboard.readText();if(t){$('#link').value=t.trim();checaLink()}}
   catch(e){toast('el navegador no dejó leer el portapapeles')}
@@ -759,7 +829,7 @@ async function loadApps(){const r=await api('/api/apps');const box=$('#gratisApp
   const apps=(r.apps||[]).filter(a=>GRATIS.some(n=>a.name.toLowerCase().includes(n.toLowerCase())));
   box.innerHTML='';apps.forEach(a=>{const b=document.createElement('button');b.className='b';
     b.textContent=a.name.split(' - ')[0];b.onclick=()=>{api('/api/roku/app',{id:a.id}).then(()=>toast(a.name))};box.appendChild(b)})}
-loadFavs();loadRecent();loadProvs();popular();loadApps();load();refresh();setInterval(refresh,8000);
+verFree('','');loadFavs();loadRecent();loadProvs();popular();loadApps();load();refresh();setInterval(refresh,8000);
 </script></body></html>
 """
 
@@ -892,6 +962,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/search":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("q", [""])[0]
             items = guide.search(q)
+            for it in items:
+                hit = free.find(it["title"])
+                if hit:
+                    it["free_id"] = hit["id"]
+                    it["free_name"] = hit["name"]
             self._json({"ok": True, "query": q, "items": items})
             return
         if path == "/api/popular":
@@ -904,6 +979,17 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             short = (qs.get("p", [""])[0] or "").strip()
             self._json({"ok": bool(short), "id": short, "items": guide.by_provider(short, 24)})
+            return
+        if path == "/api/free":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            q = (qs.get("q", [""])[0] or "").strip()
+            only = (qs.get("only", [""])[0] or "").strip()
+            limit = int(qs.get("n", ["60"])[0] or 60)
+            items = free.search(q, limit=limit, only=only)
+            out = []
+            for it in items:
+                out.append({**it, "here": True})
+            self._json({"ok": True, "items": out, "stats": free.stats()})
             return
         if path == "/api/apps":
             self._json({"ok": True, "apps": roku_apps()})
@@ -953,6 +1039,23 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/recent":
             data = recent_add(body)
             self._json({"ok": True, "items": data["recent"]})
+            return
+        if path == "/api/free/play":
+            item_id = (body.get("id") or "").strip()
+            got = free.resolve(item_id) if item_id else None
+            if not got:
+                self._json({"ok": False, "error": "no encontré ese título en la videoteca"})
+                return
+            target = free.best_variant(proxied(got["url"]))
+            ok, msg = cast_play(target, "application/x-mpegURL", got["title"])
+            if ok:
+                subprocess.run([str(ROKU), "launch", chromecast_input()], capture_output=True, timeout=15)
+                api_recent = {"title": got["title"], "type": "FREE", "poster": ""}
+                try:
+                    recent_add(api_recent)
+                except Exception:  # noqa: BLE001
+                    pass
+            self._json({"ok": ok, "msg": msg, "title": got["title"]})
             return
         if path == "/api/castlink":
             link = (body.get("url") or "").strip()
