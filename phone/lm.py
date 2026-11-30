@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import re
 import sys
 import threading
@@ -31,7 +32,8 @@ import urllib.request
 from pathlib import Path
 
 BASE = "https://www.lookmovie2.to"
-CACHE = Path.home() / "agent-workspace/out/castctl/lm_cache.json"
+CACHE_DIR = Path(os.environ.get("KUBO_CACHE", str(Path.home() / "agent-workspace/out/castctl")))
+CACHE = CACHE_DIR / "lm_cache.json"
 UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
@@ -119,11 +121,27 @@ def search(q: str, kind: str = "movie") -> list[dict]:
     return out
 
 
+def query_variants(imdb: str, title: str) -> list[str]:
+    """Consultas alternativas: JustWatch añade sufijos que LookMovie no usa."""
+    out: list[str] = []
+    t = (title or "").strip()
+    if t:
+        out.append(t)
+        if ":" in t:            # "One Punch Man: Wanpanman" -> "One Punch Man"
+            out.append(t.split(":", 1)[0].strip())
+        if "-" in t:            # "One-Punch Man" -> "One Punch Man"
+            out.append(t.replace("-", " "))
+    if imdb.lower().startswith("tt") and imdb[2:].isdigit():
+        out.append(imdb[2:])    # el slug de LookMovie empieza por el número IMDb
+    return list(dict.fromkeys(x for x in out if len(x) >= 2))
+
+
 def find(imdb: str, title: str = "", kind: str = "movie", fresh: bool = False) -> dict | None:
     """Slug de lookmovie para un imdb id.
 
-    Prefiere emparejar por imdb (exacto); si no, por título. Guarda el "no
-    existe" también, para no repetir la consulta en cada tarjeta.
+    Prefiere emparejar por imdb (exacto); si no, por título. Prueba varias
+    formas del título porque JustWatch añade sufijos que LookMovie no usa.
+    Guarda el "no existe" para no repetir la consulta en cada tarjeta.
     """
     imdb = (imdb or "").strip()
     key = f"{kind}:{imdb or _fold(title)}"
@@ -131,22 +149,31 @@ def find(imdb: str, title: str = "", kind: str = "movie", fresh: bool = False) -
         data = cache_read()
         hit = data.get(key)
         fresh_enough = hit and hit.get("ts", 0) > time.time() - 3 * 86400
-    if hit and not fresh:
+    # Un "no existe" cacheado con un título con sufijo puede ser falso:
+    # se reintenta cuando el título trae ':' o '-'.
+    stale_title = bool(title) and (":" in title or "-" in title)
+    if hit and not fresh and not stale_title:
         if hit.get("ok"):
             return hit
         if fresh_enough:
             return None
 
+    variants = query_variants(imdb, title)
     found = None
     if imdb:
-        for r in search(title or imdb, kind):
-            if r["imdb"] == imdb:
-                found = r
+        for q in variants:
+            for r in search(q, kind):
+                if r["imdb"] == imdb:
+                    found = r
+                    break
+            if found:
                 break
     if not found and title:
-        cand = search(title, kind)
-        want = _fold(title)
-        exact = [r for r in cand if _fold(r["title"]) == want]
+        cand: list[dict] = []
+        for q in variants:
+            cand.extend(search(q, kind))
+        want = _fold(title.split(":", 1)[0])
+        exact = [r for r in cand if _fold(r["title"].split(":", 1)[0]) == want]
         found = exact[0] if exact else None
         if not found and cand:
             first = cand[0]

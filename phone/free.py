@@ -14,6 +14,7 @@ el episodio y lo manda a la tele.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import urllib.parse
@@ -22,8 +23,8 @@ import urllib.request
 from functools import lru_cache
 from pathlib import Path
 
-HOME = Path.home()
-CACHE = HOME / "agent-workspace/out/castctl/pluto_vod_es.json"
+CACHE_DIR = Path(os.environ.get("KUBO_CACHE", str(Path.home() / "agent-workspace/out/castctl")))
+CACHE = CACHE_DIR / "pluto_vod_es.json"
 CACHE_TTL = 24 * 3600
 
 VOD_URL = (

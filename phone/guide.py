@@ -14,13 +14,15 @@ búsquedas de "dónde ver"). Kubo no aloja nada: manda a la app oficial.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import urllib.request
 from functools import lru_cache
 from pathlib import Path
 
-CACHE = Path.home() / "agent-workspace/out/castctl/guide_cache.json"
+CACHE_DIR = Path(os.environ.get("KUBO_CACHE", str(Path.home() / "agent-workspace/out/castctl")))
+CACHE = CACHE_DIR / "guide_cache.json"
 API = "https://apis.justwatch.com/graphql"
 
 # clearName de JustWatch -> id de la app en la Roku TV (ver /query/apps).

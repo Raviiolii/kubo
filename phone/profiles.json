@@ -1,0 +1,22 @@
+{
+ "version": 2,
+ "secret": "74b264e778b9aa0a203bc2f329c4345fc12e83382ad96f791b728a5639ebd723",
+ "profiles": [
+  {
+   "id": "p-886ef275b1e1",
+   "name": "Principal",
+   "color": "#7a63ff",
+   "created_at": 1796015894
+  }
+ ],
+ "sessions": {
+  "f296872c4d7e37692d18b48da4afb413620eb6ec022bbbf07f96ba36446ff3e5": {
+   "profile_id": "p-886ef275b1e1",
+   "expires_at": 1798607940.039319
+  },
+  "c7befcdcd5235ca3bdd689194e5041fa39fd1cbbdea2498424d751b716212457": {
+   "profile_id": "p-886ef275b1e1",
+   "expires_at": 1798608014.8204184
+  }
+ }
+}

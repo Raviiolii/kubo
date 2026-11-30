@@ -1,0 +1,26 @@
+{
+ "version": 1,
+ "items": [
+  {
+   "imdb": "tt4508902",
+   "en": "One Punch Man: Wanpanman",
+   "title": "One-Punch Man",
+   "kind": "show",
+   "season": 1,
+   "episode": 1,
+   "ep_title": "The Strongest Man",
+   "audio": "orig",
+   "subs": "es",
+   "playing_audio": "ja",
+   "id": "show:tt4508902:s1e1",
+   "series_id": "show:tt4508902",
+   "position": 0,
+   "duration": 0.0,
+   "completed": false,
+   "watched": false,
+   "dismissed": false,
+   "updated_at": 1796016019,
+   "started_at": 1796015963
+  }
+ ]
+}
