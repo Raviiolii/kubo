@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 import shutil
 import threading
@@ -53,9 +54,15 @@ class ProfileStore:
                     data["profiles"] = [self._new_profile("Principal", "")]
                     self._write(data)
                     return
-                if any("pin" in profile for profile in data["profiles"]):
-                    for profile in data["profiles"]:
-                        profile.pop("pin", None)
+                changed = False
+                for index, profile in enumerate(data["profiles"]):
+                    profile.pop("pin", None)
+                    if "controller" not in profile:
+                        profile["controller"] = index == 0
+                        changed = True
+                    profile.setdefault("pin_hash", "")
+                    profile.setdefault("pin_salt", "")
+                if changed:
                     self._write(data)
                 return
             profile = self._new_profile("Principal", "")
@@ -79,6 +86,9 @@ class ProfileStore:
             "name": name,
             "color": color or COLORS[0],
             "created_at": int(time.time()),
+            "controller": False,
+            "pin_hash": "",
+            "pin_salt": "",
         }
 
     @staticmethod
@@ -90,7 +100,50 @@ class ProfileStore:
             "name": profile.get("name") or "Perfil",
             "color": profile.get("color") or COLORS[0],
             "created_at": int(profile.get("created_at") or 0),
+            "controller": bool(profile.get("controller")),
         }
+
+    def can_control(self, profile_id: str) -> bool:
+        with self.lock:
+            profile = self.get(profile_id)
+            return bool(profile and profile.get("controller"))
+
+    def has_pin(self, profile_id: str) -> bool:
+        with self.lock:
+            profile = self.get(profile_id)
+            return bool(profile and profile.get("pin_hash"))
+
+    def verify_pin(self, profile_id: str, pin: str) -> bool:
+        with self.lock:
+            profile = self.get(profile_id)
+            if not profile or not profile.get("pin_hash") or not pin:
+                return False
+            salt = profile.get("pin_salt") or ""
+            digest = hashlib.pbkdf2_hmac("sha256", pin.encode(), salt.encode(), 120_000).hex()
+            return hmac.compare_digest(digest, profile["pin_hash"])
+
+    def set_pin(self, profile_id: str, pin: str) -> bool:
+        pin = " ".join(str(pin or "").split())
+        if len(pin) < 4 or len(pin) > 16:
+            return False
+        with self.lock:
+            data = self._read()
+            profile = next((p for p in data["profiles"] if p.get("id") == profile_id), None)
+            if not profile or not profile.get("controller"):
+                return False
+            salt = secrets.token_hex(16)
+            profile["pin_salt"] = salt
+            profile["pin_hash"] = hashlib.pbkdf2_hmac(
+                "sha256", pin.encode(), salt.encode(), 120_000).hex()
+            self._write(data)
+            return True
+
+    def revoke_sessions(self) -> None:
+        with self.lock:
+            data = self._read()
+            data["sessions"] = {}
+            data["secret"] = secrets.token_hex(32)
+            self._write(data)
 
     def secret(self) -> str:
         with self.lock:

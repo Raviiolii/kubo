@@ -99,6 +99,13 @@ MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
 PHONE_MEDIA_TTL = 8 * 3600
 MEDIA_SECRET = os.environ.get("KUBO_MEDIA_SECRET") or PROFILES.secret()
 URI_ATTR = re.compile(r'URI="([^"]+)"')
+CONTROL_PATHS = {
+    "/api/play", "/api/next", "/api/control", "/api/voice", "/api/track",
+    "/api/cast", "/api/castlink", "/api/free/play", "/api/kodi",
+    "/api/kodi/totv", "/api/roku/key", "/api/roku/app",
+    "/api/roku/search", "/api/roku/input",
+}
+
 PUBLIC_BLOCKED = {
     "/media", "/api/probe", "/api/cast", "/api/castlink", "/api/free/play",
     "/api/play", "/api/next", "/api/control", "/api/voice", "/api/track",
@@ -1446,7 +1453,7 @@ function renderProfiles(){
   const gate=$('#profileGate');gate.classList.add('on');
   const cards=PROFILE_LIST.map(p=>`<button class="profile-card" onclick="chooseProfile('${esc(p.id)}')">
     <span class="profile-dot" style="background:${esc(p.color)}">${esc(profileInitial(p.name))}</span>
-    <span><b>${esc(p.name)}</b><small>Historial y avance propios${CURRENT_PROFILE&&p.id===CURRENT_PROFILE.id?' · perfil actual':''}</small></span><span class="arrow">›</span></button>`).join('');
+    <span><b>${esc(p.name)}</b><small>${p.controller?'Controlador de la tele':'Sólo mirar · historial propio'}${CURRENT_PROFILE&&p.id===CURRENT_PROFILE.id?' · perfil actual':''}</small></span><span class="arrow">›</span></button>`).join('');
   gate.innerHTML=profileShell(`<h3 id="profileTitle">¿Quién está viendo?</h3>
     <p class="lead">Elige un perfil. Cada uno tiene su historial, sus favoritos y su lugar.</p>
     <div class="profile-cards">${cards}</div>
@@ -1457,8 +1464,19 @@ function openProfiles(){renderProfiles()}
 function closeProfiles(){if(CURRENT_PROFILE)$('#profileGate').classList.remove('on')}
 async function selectProfile(id){
   if(PROFILE_BUSY)return;PROFILE_BUSY=true;
-  const r=await api('/api/profiles',{action:'select',id});PROFILE_BUSY=false;
-  if(r.ok)await loadProfile();else toast(r.error||'No pude entrar');
+  let r=await api('/api/profiles',{action:'select',id});
+  if(r.needs_pin){
+    const pin=window.prompt('PIN de este controlador');
+    if(pin!==null)r=await api('/api/profiles',{action:'select',id,pin});
+  }
+  PROFILE_BUSY=false;
+  if(r.ok)await loadProfile();else if(r.error)toast(r.error);
+}
+async function setControlPin(){
+  const pin=window.prompt('Nuevo PIN de control (4 a 16 caracteres)');
+  if(pin===null)return;
+  const r=await api('/api/profiles',{action:'pin',pin});
+  toast(r.ok?'PIN de control guardado':(r.error||'No pude guardar el PIN'));
 }
 function chooseProfile(id){selectProfile(id)}
 let NEW_COLOR=PROFILE_COLORS[0]||'#7a63ff';
@@ -1486,6 +1504,7 @@ function renderManageProfile(){
     <div class="profile-form"><label for="editName">Nombre</label><input id="editName" maxlength="24" value="${esc(p.name)}">
       <label>Color</label><div class="profile-colors">${PROFILE_COLORS.map(c=>`<button data-color="${esc(c)}" style="background:${esc(c)}" onclick="pickEditColor('${esc(c)}')" aria-label="Elegir color"></button>`).join('')}</div>
       <div class="profile-error" id="profileError"></div>
+      ${p.controller?'<button class="b" onclick="setControlPin()">Poner PIN al control</button>':''}
       <button class="b pri big" onclick="saveProfile()">Guardar</button><button class="b" onclick="renderProfiles()">Volver</button>
     </div>`,true);
   document.querySelector(`.profile-colors [data-color="${p.color}"]`)?.classList.add('on');
@@ -2797,7 +2816,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True})
                 return
             if action == "select":
-                token, result = PROFILES.login(str(body.get("id") or ""))
+                profile_id = str(body.get("id") or "")
+                if PROFILES.has_pin(profile_id) and not PROFILES.verify_pin(
+                        profile_id, str(body.get("pin") or "")):
+                    self._json({"ok": False, "needs_pin": True,
+                                "error": "este controlador tiene PIN"})
+                    return
+                token, result = PROFILES.login(profile_id)
                 if token:
                     PROFILE_LOCAL.profile_id = result["profile"]["id"]
                     self._set_session(token)
@@ -2812,6 +2837,16 @@ class Handler(BaseHTTPRequestHandler):
                     PROFILE_LOCAL.profile_id = profile["id"]
                     self._set_session(token or "")
                 self._json(result)
+                return
+            if action == "pin":
+                if not self.profile:
+                    self._json({"ok": False, "error": "elige un perfil primero"}, 401)
+                    return
+                if not self.profile.get("controller"):
+                    self._json({"ok": False, "error": "este perfil no puede controlar"}, 403)
+                    return
+                ok = PROFILES.set_pin(self.profile["id"], str(body.get("pin") or ""))
+                self._json({"ok": ok, "error": "" if ok else "el PIN debe tener entre 4 y 16 caracteres"})
                 return
             if action == "update":
                 if not self.profile:
@@ -2836,6 +2871,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/api/") and not self.profile:
             self._json({"ok": False, "error": "elige un perfil para continuar", "needs_profile": True}, 401)
+            return
+        if path in CONTROL_PATHS and not self.profile.get("controller"):
+            self._json({"ok": False, "error": "este perfil sólo puede mirar; elige un controlador"}, 403)
             return
         if path == "/api/history":
             action = str(body.get("action") or "")

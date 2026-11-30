@@ -1,22 +1,25 @@
 {
  "version": 2,
- "secret": "74b264e778b9aa0a203bc2f329c4345fc12e83382ad96f791b728a5639ebd723",
+ "secret": "62bb8bb4a446011830c42c4a5c8c545bc4da482378f9f66a144e93dca95452b0",
  "profiles": [
   {
    "id": "p-886ef275b1e1",
    "name": "Principal",
    "color": "#7a63ff",
-   "created_at": 1796015894
+   "created_at": 1796015894,
+   "controller": true,
+   "pin_hash": "",
+   "pin_salt": ""
   }
  ],
  "sessions": {
-  "f296872c4d7e37692d18b48da4afb413620eb6ec022bbbf07f96ba36446ff3e5": {
-   "profile_id": "p-886ef275b1e1",
-   "expires_at": 1798607940.039319
+  "a20ce626d6075f335912c8f5cf2f64349f046256180a68eb589ef1e234aad654": {
+   "profile_id": "p-0b57562e7643",
+   "expires_at": 1798608426.4315474
   },
-  "c7befcdcd5235ca3bdd689194e5041fa39fd1cbbdea2498424d751b716212457": {
+  "08a02b28561fbea4a87225d2762e610c0440999c8f21a1c8901a1d93b46f7d88": {
    "profile_id": "p-886ef275b1e1",
-   "expires_at": 1798608014.8204184
+   "expires_at": 1798608448.311552
   }
  }
 }
