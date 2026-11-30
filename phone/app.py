@@ -93,7 +93,7 @@ STATE_LOCK = threading.Lock()
 PROFILE_ROOT = Path(os.environ.get("KUBO_PROFILE_ROOT", str(HERE)))
 PROFILES = ProfileStore(PROFILE_ROOT)
 PUBLIC_ACCESS = os.environ.get("KUBO_PUBLIC_ACCESS", "").lower() in ("1", "true", "yes", "on")
-INSTALL_URL = os.environ.get("KUBO_INSTALL_URL", "https://kubo.tempursealyresortes.fyi/")
+INSTALL_URL = os.environ.get("KUBO_INSTALL_URL", "https://desk-old.tail593279.ts.net:8443/static/kubo.apk")
 MAX_BODY_BYTES = 65536
 MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
 PHONE_MEDIA_TTL = 8 * 3600
@@ -2475,6 +2475,15 @@ class Handler(BaseHTTPRequestHandler):
         self.profile = profile
         return profile
 
+    def is_local_client(self) -> bool:
+        """Control only from LAN, loopback or Tailscale - never from the internet."""
+        try:
+            address = ipaddress.ip_address(self.client_address[0])
+        except (AttributeError, IndexError, ValueError):
+            return False
+        tailnet = ipaddress.ip_network("100.64.0.0/10")
+        return address.is_loopback or address.is_private or address.is_link_local or address in tailnet
+
     def is_secure_context(self) -> bool:
         try:
             trusted_proxy = ipaddress.ip_address(self.client_address[0]).is_loopback
@@ -2874,6 +2883,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path in CONTROL_PATHS and not self.profile.get("controller"):
             self._json({"ok": False, "error": "este perfil sólo puede mirar; elige un controlador"}, 403)
+            return
+        if path in CONTROL_PATHS and not self.is_local_client():
+            self._json({"ok": False, "error": "el control sólo está disponible en la red local"}, 403)
             return
         if path == "/api/history":
             action = str(body.get("action") or "")
