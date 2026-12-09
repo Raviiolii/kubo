@@ -45,7 +45,18 @@ CAST_FIND = BIN / "castfind.py"
 KODI = "http://[::1]:8080/jsonrpc"
 CATALOG = Path(os.environ.get("KUBO_CATALOG", str(HOME / "kubo/roku/app/data/catalog.json")))
 PLUTO_CACHE = CACHE / "pluto_es.json"
-PROXY = os.environ.get("KUBO_PROXY", "http://192.168.68.112:8766")
+
+def _lan_ip() -> str:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("1.1.1.1", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "192.168.68.113"
+
+PROXY = os.environ.get("KUBO_PROXY", f"http://{_lan_ip()}:8766")
 PLUTO_API = "https://api.pluto.tv/v2/channels?lang=es"
 PLUTO_HLS = (
     "https://service-stitcher.clusters.pluto.tv/stitch/hls/channel/{id}/master.m3u8"
