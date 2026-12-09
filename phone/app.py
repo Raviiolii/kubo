@@ -1189,15 +1189,17 @@ button.big{font-size:16px;padding:15px 14px}
 .rbtn.big{flex:1.25;background:var(--acc);border-color:var(--acc);font-size:28px;padding:8px}
 .rbtn:active{filter:brightness(1.3)}
 .chips{display:flex;gap:8px;flex-wrap:wrap;margin:2px 0 8px}
-.chips button{border:1px solid var(--line);background:var(--card);color:var(--muted);border-radius:11px;padding:10px 13px;font-size:13px;font-weight:600}
+.chips button{border:1px solid var(--line);background:var(--card);color:var(--muted);border-radius:11px;padding:10px 14px;font-size:14px;font-weight:600;min-width:56px;min-height:44px}
 .chips button.on{background:var(--acc);border-color:var(--acc);color:#fff}
-.chips button b{font-size:11px;opacity:.7;margin-left:2px}
-.epgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(44px,1fr));gap:7px;margin:6px 0 2px}
-.epgrid button{background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:12px 0;font-size:14px;font-weight:600}
-.epgrid button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.chips button b{font-size:11px;opacity:.7;margin-left:4px}
+#seasons{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:4px}
+#seasons button{flex:0 0 auto}
+.epgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(52px,1fr));gap:8px;margin:6px 0 2px}
+.epgrid button{background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:14px 0;font-size:15px;font-weight:700;min-height:48px}
+.epgrid button.on{background:var(--acc);border-color:var(--acc);color:#fff;box-shadow:0 0 0 2px #7c5cff55}
+.epgrid button.watched{background:#1a6b45;border-color:#2a9a66;color:#fff}
+.epgrid button.progress{background:#8a5a12;border-color:#d08a2a;color:#fff}
 .epcell{position:relative;min-width:0}
-.epcell .epseen{position:absolute;right:-4px;top:-5px;width:22px;height:22px;border-radius:50%;border:1px solid #3a4257;background:#151927;color:#8992a8;font-size:11px;padding:0;display:grid;place-items:center}
-.epcell .epseen.on{background:#16784a;border-color:#279767;color:#fff}
 .eplab{color:var(--muted);font-size:13px;margin:10px 0 4px}
 nav{position:fixed;bottom:0;left:0;right:0;background:#07080df2;border-top:1px solid var(--line);display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom));z-index:30}
 nav a{flex:1;text-align:center;font-size:10px;color:var(--muted);padding:6px 0;border-radius:9px;letter-spacing:.3px}
@@ -1606,7 +1608,7 @@ async function markEpisode(it,s,e,watched){
   const saved=savedFor(it,s,e);
   const body=saved?{action:'watched',id:saved.id,watched}:{action:'watched',watched,imdb:it.imdb||'',en:it.en||it.title,title:it.title,kind:watchKind(it),season:s,episode:e,poster:it.poster||'',year:it.year||''};
   const r=await api('/api/history',body);
-  if(r.ok){paintHistory(r);toast(watched?`T${s}E${e} marcada como vista`:`T${s}E${e} marcada como pendiente`)}else toast(r.error||'No pude cambiarlo');
+  if(r.ok){paintHistory(r);paintPlayBtn();if(DETAIL&&EPDATA.length)pickSeason(SEL.s,true);toast(watched?`T${s}E${e} marcada como vista`:`T${s}E${e} marcada como pendiente`)}else toast(r.error||'No pude cambiarlo');
 }
 async function loadHistory(){
   const r=await api('/api/history');
@@ -1902,7 +1904,7 @@ function pickSeason(s,keep=false){
   SEL={s:s,e:keep&&x.episodes.includes(SEL.e)?SEL.e:x.episodes[0]};
   document.querySelectorAll('#seasons button').forEach(b=>b.classList.toggle('on',+b.dataset.s===s));
   $('#eplab2').textContent='Capítulos de la temporada '+s;
-  $('#epgrid').innerHTML=x.episodes.map(e=>{const saved=savedFor(DETAIL.it,s,e);return `<div class="epcell"><button data-e="${e}" class="${e===SEL.e?'on':''}" onclick="pickEp(${e})">${e}</button><button class="epseen ${saved?.completed?'on':''}" onclick="markEpisode(DETAIL.it,${s},${e},${!saved?.completed})" aria-label="Marcar T${s}E${e} como ${saved?.completed?'pendiente':'vista'}">✓</button></div>`}).join('');
+  $('#epgrid').innerHTML=x.episodes.map(e=>{const saved=savedFor(DETAIL.it,s,e);const watched=!!saved?.completed;const prog=!watched&&((+saved?.position>=15)||(+saved?.resume_at>0));const cls=[e===SEL.e?'on':'',watched?'watched':(prog?'progress':'')].filter(Boolean).join(' ');const label=watched?`E${e} visto`:prog?`E${e} en progreso`:`Episodio ${e}`;return `<div class="epcell"><button data-e="${e}" class="${cls}" onclick="pickEp(${e})" aria-label="${label}">${e}</button></div>`}).join('');
   paintPlayBtn();
 }
 function nextEpisodeFor(s,e){
@@ -1926,8 +1928,8 @@ function paintPlayBtn(){
   if(watched){watched.hidden=b.dataset.show==='1';watched.classList.toggle('on',!!saved?.completed);watched.textContent=saved?.completed?'✓ Vista · desmarcar':'Marcar como vista'}
 }
 async function toggleDetailWatched(){
-  if(!DETAIL)return;const it=DETAIL.it,saved=savedFor(it,1,1);
-  await markEpisode(it,1,1,!saved?.completed);
+  if(!DETAIL)return;const it=DETAIL.it;const isShow=it.type==='SHOW';const s=isShow?SEL.s:1;const e=isShow?SEL.e:1;const saved=savedFor(it,s,e);
+  await markEpisode(it,s,e,!saved?.completed);
 }
 function detalle(which,i){
   const it=(which==='cat'?CAT.items:which==='fem'?FEED:RESULTS)[i];
