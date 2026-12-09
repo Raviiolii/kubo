@@ -93,7 +93,7 @@ STATE_LOCK = threading.Lock()
 PROFILE_ROOT = Path(os.environ.get("KUBO_PROFILE_ROOT", str(HERE)))
 PROFILES = ProfileStore(PROFILE_ROOT)
 PUBLIC_ACCESS = os.environ.get("KUBO_PUBLIC_ACCESS", "").lower() in ("1", "true", "yes", "on")
-INSTALL_URL = os.environ.get("KUBO_INSTALL_URL", "https://desk-old.tail593279.ts.net:8443/static/kubo.apk")
+INSTALL_URL = os.environ.get("KUBO_INSTALL_URL", "https://sealy-laptop.tail593279.ts.net/static/kubo.apk")
 MAX_BODY_BYTES = 65536
 MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
 PHONE_MEDIA_TTL = 8 * 3600
@@ -1504,7 +1504,6 @@ function renderManageProfile(){
     <div class="profile-form"><label for="editName">Nombre</label><input id="editName" maxlength="24" value="${esc(p.name)}">
       <label>Color</label><div class="profile-colors">${PROFILE_COLORS.map(c=>`<button data-color="${esc(c)}" style="background:${esc(c)}" onclick="pickEditColor('${esc(c)}')" aria-label="Elegir color"></button>`).join('')}</div>
       <div class="profile-error" id="profileError"></div>
-      ${p.controller?'<button class="b" onclick="setControlPin()">Poner PIN al control</button>':''}
       <button class="b pri big" onclick="saveProfile()">Guardar</button><button class="b" onclick="renderProfiles()">Volver</button>
     </div>`,true);
   document.querySelector(`.profile-colors [data-color="${p.color}"]`)?.classList.add('on');
@@ -1852,8 +1851,8 @@ function abrir(it,which,i){
         <button data-s="en" class="${SEL_SUBS==='en'?'on':''}" onclick="setPref('subs','en')">Inglés</button>
         <button data-s="off" class="${SEL_SUBS==='off'?'on':''}" onclick="setPref('subs','off')">Apagados</button>
       </div>
-      <button class="b pri big" id="playbtn" data-show="${isShow?1:0}" onclick="jugar('${which}',${i})">${it.playable===false?'▶ Buscar de todos modos':'▶ Ver ahora'}</button>
-      <button class="b" data-tv-only ${PUBLIC_ACCESS?'hidden':''} onclick="jugarTV('${which}',${i})">📺 A la tele</button>
+      <button class="b pri big" id="playbtn" data-show="${isShow?1:0}" onclick="jugar('${which}',${i})">${it.playable===false?'▶ Buscar de todos modos':'▶ Ver en este teléfono'}</button>
+      <button class="b big" data-tv-only ${PUBLIC_ACCESS?'hidden':''} onclick="jugarTV('${which}',${i})">📺 Enviar a Chromecast</button>
     </div>
     <div class="row">
       <button class="b" onclick="fav(this,'${esc(it.title)}','${esc(it.poster||'')}','${it.year||''}','${it.type||''}')">☆ Mi lista</button>
@@ -1974,9 +1973,7 @@ async function jugarTV(which,i,restart=false){
   }else{
     it.playable=false;
     btn.textContent='▶ Buscar de todos modos';
-    // Si la televisión no responde, al menos suena en este dispositivo.
-    toast('la tele no responde · reproduciendo aquí');
-    await jugar(which,i,restart);
+    toast('No se pudo enviar a la tele: '+(r.error||r.msg||'sin respuesta')+'. Prueba "Ver en este teléfono".');
   }
 }
 
