@@ -1561,7 +1561,7 @@ function continueCard(it){
   const episode=watchKind(it)==='show'?`T${it.season} E${it.episode}${it.ep_title?` · ${it.ep_title}`:''}`:(it.year||'Película');
   return `<article class="continue-card">
     ${it.poster?`<img src="${esc(it.poster)}" alt="" loading="lazy">`:''}
-    <button class="continue-open" data-watch="${esc(it.id)}" onclick="resumeWatch('${esc(it.id)}')" aria-label="Continuar ${esc(it.title)}"></button>
+    <button class="continue-open" data-watch="${esc(it.id)}" onclick="openWatch('${esc(it.id)}')" aria-label="Abrir ${esc(it.title)}"></button>
     <button class="dismiss" onclick="dismissWatch('${esc(it.id)}')" aria-label="Quitar ${esc(it.title)} de Seguir viendo">×</button>
     <div class="continue-info"><div class="continue-title">${esc(it.title)}</div><div class="continue-meta">${esc(episode)}</div><div class="continue-remaining">${remainingLabel(it.remaining)}</div></div>
     <span class="continue-play" aria-hidden="true">▶</span>
@@ -1721,6 +1721,13 @@ async function resumeWatch(id,restart=false){
   const season=+it.season||1,episode=+it.episode||1;
   await startPhonePlayback(phoneBody(it,season,episode,restart));
 }
+function openWatch(id){
+  const it=WATCH_ITEMS.find(x=>x.id===id)||CONTINUE_ITEMS.find(x=>x.id===id);
+  if(!it){toast('Ese título ya no está en tu historial');return}
+  if(it.audio)SEL_AUDIO=it.audio;
+  if(it.subs)SEL_SUBS=it.subs;
+  abrir(it,'watch',0);
+}
 async function dismissWatch(id){
   const r=await api('/api/history',{action:'dismiss',id});
   if(r.ok){paintHistory(r);toast('Quitado de Seguir viendo')}
@@ -1841,11 +1848,11 @@ function repintar(){
 let SEL={s:1,e:1}, EPDATA=[];
 function abrir(it,which,i){
   const sh=$('#sheet');sh.className='on';
-  const isShow=it.type==='SHOW';
+  const isShow=watchKind(it)==='show';
   DETAIL={it,which,i};
   const where=(it.offers||[]).slice(0,3).map(o=>`<span class="where${o.type==='FREE'||o.type==='ADS'?' free':''}">${esc(o.provider)}</span>`).join('');
   const last=isShow?WATCH_ITEMS.find(x=>watchKind(x)==='show'&&sameTitle(x,it)&&!x.completed&&!x.dismissed):null;
-  SEL={s:last?+last.season||1:1,e:last?+last.episode||1:1};EPDATA=[];
+  SEL={s:+it.season||(last?+last.season:0)||1,e:+it.episode||(last?+last.episode:0)||1};EPDATA=[];
   sh.innerHTML=`<button class="x" onclick="cerrar()">×</button>
     <div class="hero">${it.poster?`<img src="${esc(it.poster)}" alt="">`:''}
       <div><h3>${esc(it.title)}</h3>
@@ -1945,8 +1952,9 @@ function setPref(kind,val){
   if(kind==='subs'&&SEL_SUBS==='es'&&SEL_AUDIO==='es')toast('con voz en español no hacen falta los subtítulos');
 }
 
+function detailItem(which,i){return which==='watch'?DETAIL?.it:(which==='cat'?CAT.items:which==='fem'?FEED:RESULTS)[i]||null}
 async function jugar(which,i,restart=false){
-  const it=(which==='cat'?CAT.items:which==='fem'?FEED:RESULTS)[i];
+  const it=detailItem(which,i);
   if(!it)return;
   const kind=watchKind(it);
   let season=1,episode=1;
@@ -1955,13 +1963,14 @@ async function jugar(which,i,restart=false){
     else{season=+((($('#se')||{}).value)||1);episode=+((($('#ep')||{}).value)||1)}
   }
   const next=kind==='show'?nextEpisodeFor(season,episode):null;
-  const r=await startPhonePlayback(phoneBody(it,season,episode,restart,next));
+  const body=phoneBody(it,season,episode,restart,next);body.audio=SEL_AUDIO;body.subs=SEL_SUBS;
+  const r=await startPhonePlayback(body);
   if(!r)return;
   it.playable=true;cerrar();loadHistory();toast('▶ '+r.title);
   if(kind==='show'&&r.missing)toast('ojo: T'+season+'E'+episode+' no está, puse el primero que hay');
 }
 async function jugarTV(which,i,restart=false){
-  const it=(which==='cat'?CAT.items:which==='fem'?FEED:RESULTS)[i];
+  const it=detailItem(which,i);
   if(!it)return;
   const btn=$('#playbtn');
   const kind=watchKind(it);
