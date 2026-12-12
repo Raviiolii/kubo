@@ -105,6 +105,15 @@ def _alive_deep(url: str, ref: str) -> bool:
     """Master vivo no basta: hay servidores cuyo master responde pero cuyos
     segmentos dan 404 (p. ej. el master.txt sin token de vidhide). Se exige
     master -> variante -> primer segmento, todo con el mismo Referer."""
+    if url.split("?")[0].lower().endswith(".mp4"):
+        # MP4 progresivo (fallback de voe): basta un 200 con ftyp al inicio.
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": ref})
+            with urllib.request.urlopen(req, timeout=15) as f:
+                return f.status == 200 and b"ftyp" in f.read(64)[:32]
+        except Exception:  # noqa: BLE001
+            return False
+
     def fetch_text(u: str) -> str | None:
         try:
             req = urllib.request.Request(u, headers={"User-Agent": UA, "Referer": ref})
@@ -265,10 +274,13 @@ def _gate_candidates(url: str) -> tuple[str, list[str]]:
                     continue
                 cfg = _voe_decode(it)
                 if cfg and cfg.get("source"):
-                    cands.append(cfg["source"])
+                    # El receptor (CAF) no reproduce el HLS fMP4/CMAF de voe
+                    # (init iso6: ni pide el EXT-X-MAP y aborta); su MP4
+                    # progresivo de respaldo sí lo reproduce. Va primero.
                     for fb in cfg.get("fallback") or []:
                         if isinstance(fb, dict) and fb.get("file"):
                             cands.append(fb["file"])
+                    cands.append(cfg["source"])
         return cur, list(dict.fromkeys(cands))
     except Exception:  # noqa: BLE001
         return url, []
