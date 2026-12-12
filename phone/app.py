@@ -722,7 +722,15 @@ GUESS_TYPE = {
 }
 
 
+def _looks_hls(url: str) -> bool:
+    """Playlists disfrazadas: vidhide/embed69 sirven master.txt (path con urlset)."""
+    path = urllib.parse.urlparse(url).path.lower()
+    return path.endswith(".m3u8") or "urlset" in path or path.rsplit("/", 1)[-1].startswith("master.")
+
+
 def guess_type(url: str) -> str:
+    if _looks_hls(url):
+        return "application/x-mpegURL"
     path = urllib.parse.urlparse(url).path.lower()
     for ext, ctype in GUESS_TYPE.items():
         if path.endswith(ext):
@@ -739,7 +747,7 @@ def proxied(url: str, referer: str = "", ua: str = "") -> str:
         q += "&r=" + urllib.parse.quote(referer, safe="")
     if ua:
         q += "&ua=" + urllib.parse.quote(ua, safe="")
-    if url.split("?")[0].lower().endswith(".m3u8"):
+    if _looks_hls(url):
         return f"{PROXY}/h/x.m3u8?{q}"
     ext = url.split("?")[0].rsplit(".", 1)[-1].lower()
     ext = ext if ext.isalnum() and len(ext) <= 4 else "bin"
@@ -2172,6 +2180,16 @@ def start_play(body: dict) -> dict:
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)[:120]}
     purl = proxied(res["play_url"], res.get("referer") or "")
+    ctype = guess_type(res["play_url"])
+    # Playlists sin extensión (lookmovie) llegan como video/mp4 si se adivina por
+    # el nombre: el receptor las rechaza en silencio. Se pregunta al proxy.
+    if probe(res["play_url"], res.get("referer") or "").get("playlist"):
+        ctype = "application/x-mpegURL"
+        if not _looks_hls(res["play_url"]):
+            q = "u=" + urllib.parse.quote(res["play_url"], safe="")
+            if res.get("referer"):
+                q += "&r=" + urllib.parse.quote(res["referer"], safe="")
+            purl = f"{PROXY}/h/x.m3u8?{q}"
     real_ep = res.get("real_episode") or episode
     ep_title = res.get("ep_title") or ""
     tracks: list[dict] = []
@@ -2199,7 +2217,7 @@ def start_play(body: dict) -> dict:
     start_active = [active["trackId"]] if (active and not subs_want.startswith("off")) else []
     ok, msg = cast_play(
         purl,
-        guess_type(res["play_url"]),
+        ctype,
         name,
         tracks=tracks,
         active=start_active,

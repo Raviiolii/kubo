@@ -99,6 +99,41 @@ def _alive(url: str, ref: str) -> bool:
         return False
 
 
+def _alive_deep(url: str, ref: str) -> bool:
+    """Master vivo no basta: hay servidores cuyo master responde pero cuyos
+    segmentos dan 404 (p. ej. el master.txt sin token de vidhide). Se exige
+    master -> variante -> primer segmento, todo con el mismo Referer."""
+    def fetch_text(u: str) -> str | None:
+        try:
+            req = urllib.request.Request(u, headers={"User-Agent": UA, "Referer": ref})
+            with urllib.request.urlopen(req, timeout=15) as f:
+                if f.status != 200:
+                    return None
+                return f.read().decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            return None
+
+    text = fetch_text(url)
+    if text is None or "#EXTM3U" not in text[:4096]:
+        return False
+    variant = next((ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")), None)
+    if not variant:
+        return True
+    vurl = urllib.parse.urljoin(url, variant)
+    vtext = fetch_text(vurl)
+    if vtext is None or "#EXTM3U" not in vtext[:4096]:
+        return False
+    seg = next((ln.strip() for ln in vtext.splitlines() if ln.strip() and not ln.startswith("#")), None)
+    if not seg:
+        return True
+    try:
+        req = urllib.request.Request(urllib.parse.urljoin(vurl, seg), headers={"User-Agent": UA, "Referer": ref})
+        with urllib.request.urlopen(req, timeout=15) as f:
+            return f.status == 200 and len(f.read(4096)) > 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
 # ------------------------------------------------------------------- resolver
 def _page(imdb: str, season: int, episode: int) -> str:
     path = f"/f/{imdb}" + (f"-{season}x{episode:02d}" if season else "")
@@ -173,7 +208,7 @@ def resolve(imdb: str, season: int = 0, episode: int = 0) -> dict:
             for cand in cands:
                 if cand.startswith("/"):
                     cand = urllib.parse.urljoin(url, cand)
-                if _alive(cand, ref=url):
+                if _alive_deep(cand, ref=url):
                     return {"ok": True, "url": cand, "referer": url,
                             "server": name, "lang": lang, "page": url}
                 tried.append(f"{name}:dead")
