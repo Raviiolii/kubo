@@ -17,8 +17,10 @@ from __future__ import annotations
 import base64
 import gzip
 import hashlib
+import http.cookiejar
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -134,6 +136,144 @@ def _alive_deep(url: str, ref: str) -> bool:
         return False
 
 
+# ------------------------------------------------- puertas JS/ALTCHA (voe)
+def _voe_decode(blob: str) -> dict | None:
+    """Pipeline del loader de voe (`_0x469900`): ROT13 -> pares de símbolos a '_' ->
+    fuera '_' -> atob -> -3 por carácter -> reversa -> atob -> JSON."""
+    try:
+        x = "".join(
+            chr((ord(c) - 65 + 13) % 26 + 65) if "A" <= c <= "Z"
+            else chr((ord(c) - 97 + 13) % 26 + 97) if "a" <= c <= "z" else c
+            for c in blob)
+        for pat in ("@$", "^^", "~@", "%?", "*~", "!!", "#&"):
+            x = x.replace(pat, "_")
+        x = x.replace("_", "")
+        b1 = base64.b64decode(x).decode("latin1")
+        x2 = "".join(chr(ord(c) - 3) for c in b1)[::-1]
+        return json.loads(base64.b64decode(x2).decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _opener_get(opener, url: str, ref: str | None = None, data: bytes | None = None,
+                ctype: str | None = None) -> tuple[str, str]:
+    h = {"User-Agent": UA}
+    if ref:
+        h["Referer"] = ref
+    if ctype:
+        h["Content-Type"] = ctype
+    req = urllib.request.Request(url, headers=h, data=data)
+    with opener.open(req, timeout=25) as f:
+        raw = f.read()
+        if (f.headers.get("Content-Encoding") or "").lower() == "gzip":
+            raw = gzip.decompress(raw)
+        return f.geturl(), raw.decode("utf-8", "replace")
+
+
+def _solve_altcha(opener, html: str, gate_url: str) -> str | None:
+    """Puerta ALTCHA de voe (PBKDF2 o SHA-256 clásico): resuelve el reto y
+    devuelve la página del reproductor tras el POST del formulario."""
+    tok_m = re.search(r'name="_token"\s+value="([^"]+)"', html)
+    chal_m = re.search(r'challenge="([^"]+)"', html)
+    if not tok_m or not chal_m:
+        return None
+    try:
+        _, ctxt = _opener_get(opener, chal_m.group(1), ref=gate_url)
+        c = json.loads(ctxt)
+    except Exception:  # noqa: BLE001
+        return None
+    payload = None
+    params = c.get("parameters") or {}
+    if params.get("nonce"):
+        try:
+            algo = (params.get("algorithm") or "").upper()
+            hname = "sha512" if "512" in algo else "sha384" if "384" in algo else "sha256"
+            nonce = bytes.fromhex(params["nonce"])
+            salt = bytes.fromhex(params.get("salt") or "")
+            prefix = bytes.fromhex(params.get("keyPrefix") or "00")
+            cost = int(params.get("cost") or 10000)
+            dklen = int(params.get("keyLength") or 32)
+            deadline = time.time() + 25
+            found = None
+            counter = 0
+            while counter < 500000 and time.time() < deadline:
+                dk = hashlib.pbkdf2_hmac(hname, nonce + counter.to_bytes(4, "big"), salt, cost, dklen)
+                if dk.startswith(prefix):
+                    found = (counter, dk.hex())
+                    break
+                counter += 1
+            if not found:
+                return None
+            obj = {"challenge": {"parameters": params, "signature": c.get("signature", "")},
+                   "solution": {"counter": found[0], "derivedKey": found[1], "time": 0}}
+            payload = base64.b64encode(json.dumps(obj, separators=(",", ":")).encode()).decode()
+        except Exception:  # noqa: BLE001
+            return None
+    elif c.get("challenge") and c.get("salt"):  # SHA-256 clásico
+        try:
+            salt, target = c["salt"], c["challenge"]
+            found = None
+            for n in range(int(c.get("maxnumber") or 1000000) + 1):
+                if hashlib.sha256(f"{salt}{n}".encode()).hexdigest() == target:
+                    found = n
+                    break
+            if found is None:
+                return None
+            obj = {"algorithm": c.get("algorithm", "SHA-256"), "challenge": target, "number": found,
+                   "salt": salt, "signature": c.get("signature", ""), "took": 0}
+            payload = base64.b64encode(json.dumps(obj, separators=(",", ":")).encode()).decode()
+        except Exception:  # noqa: BLE001
+            return None
+    if not payload:
+        return None
+    action_m = re.search(r'<form[^>]*action="([^"]+)"', html)
+    target_url = action_m.group(1) if action_m else gate_url
+    data = urllib.parse.urlencode({"_token": tok_m.group(1), "access": "0", "altcha": payload}).encode()
+    try:
+        _, player = _opener_get(opener, target_url, ref=gate_url, data=data,
+                                  ctype="application/x-www-form-urlencoded")
+        return player
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _gate_candidates(url: str) -> tuple[str, list[str]]:
+    """Servidores tras redirección JS / puerta ALTCHA (voe): sigue la redirección,
+    resuelve la puerta y decodifica el blob application/json de su reproductor."""
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    cur, html = url, ""
+    try:
+        for _ in range(4):
+            cur, html = _opener_get(opener, cur, ref=BASE + "/")
+            m = re.search(r"window\.location\.href\s*=\s*['\"]([^'\"]+)['\"]", html)
+            if not m or not m.group(1).startswith("http"):
+                break
+            cur = m.group(1)
+        if "altcha-widget" in html:
+            player = _solve_altcha(opener, html, cur)
+            if player:
+                html = player
+        cands: list[str] = []
+        for bm in re.finditer(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', html, re.S | re.I):
+            try:
+                data = json.loads(bm.group(1))
+            except Exception:  # noqa: BLE001
+                continue
+            for it in (data if isinstance(data, list) else [data]):
+                if not isinstance(it, str):
+                    continue
+                cfg = _voe_decode(it)
+                if cfg and cfg.get("source"):
+                    cands.append(cfg["source"])
+                    for fb in cfg.get("fallback") or []:
+                        if isinstance(fb, dict) and fb.get("file"):
+                            cands.append(fb["file"])
+        return cur, list(dict.fromkeys(cands))
+    except Exception:  # noqa: BLE001
+        return url, []
+
+
 # ------------------------------------------------------------------- resolver
 def _page(imdb: str, season: int, episode: int) -> str:
     path = f"/f/{imdb}" + (f"-{season}x{episode:02d}" if season else "")
@@ -205,6 +345,11 @@ def resolve(imdb: str, season: int = 0, episode: int = 0) -> dict:
                     m = re.search(r"https?://[^\"'\\\s]+?\.m3u8[^\"'\\\s]*", page)
                     if m:
                         cands = [m.group(0)]
+                if not cands:
+                    final, gcands = _gate_candidates(url)
+                    if gcands:
+                        cands = gcands
+                        url = final
             for cand in cands:
                 if cand.startswith("/"):
                     cand = urllib.parse.urljoin(url, cand)
