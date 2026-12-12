@@ -835,6 +835,12 @@ def probe(url: str, referer: str = "", ua: str = "") -> dict:
 # Voz original de títulos concretos cuando no es inglés (se muestra tal cual).
 ORIGINAL_AUDIO = {"tt4508902": "ja"}
 
+# Temporadas donde lookmovie trae el audio en japonés, no doblaje en inglés
+# (verificado dic/2026 transcribiendo segmentos con whisper): One Punch Man
+# T1 y T3 van en japonés; su T2 sí es doblaje en inglés. Cuando Kubo detecta
+# este caso avisa en vez de vender el stream como «Inglés».
+LM_NOT_ENGLISH = {"tt4508902": {1, 3}}
+
 
 def play_source(imdb: str, en: str, kind: str, season: int, episode: int,
                 audio: str = "es") -> dict:
@@ -864,6 +870,15 @@ def play_source(imdb: str, en: str, kind: str, season: int, episode: int,
         res["audio_lang"] = ORIGINAL_AUDIO.get(imdb, "en")
         res["audio_src"] = "lookmovie"
         res["audio_note"] = "" if not want_es else (voice.get("error") or "sin doblaje latino")
+        if kind == "show" and imdb in LM_NOT_ENGLISH:
+            if season in LM_NOT_ENGLISH[imdb]:
+                res["audio_lang"] = "ja"
+                res["warn"] = (f"lookmovie trae la T{season} de este título en japonés: "
+                                "no hay doblaje en inglés en las fuentes de Kubo "
+                                "(el de One Punch Man está en Crunchyroll). "
+                                "Va en japonés con subtítulos.")
+            else:
+                res["audio_lang"] = "en"
     return res
 
 
@@ -1451,7 +1466,7 @@ button:disabled{opacity:.55}
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>(s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),2600)}
+function toast(m,ms){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),ms||2600)}
 async function api(p,body){try{const r=await fetch(p,{method:body?'POST':'GET',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data=await r.json().catch(()=>({ok:false,error:'Respuesta inválida del servidor'}));if(r.status===401&&data.needs_profile){location.reload();return data}return data}catch(e){return{ok:false,error:'Sin conexión con Kubo'}}}
 function tab(a){$('#cat').className='';document.querySelectorAll('nav a').forEach(x=>x.classList.remove('on'));a.classList.add('on');
   document.querySelectorAll('section').forEach(s=>s.classList.remove('on'));$('#s-'+a.dataset.s).classList.add('on');window.scrollTo(0,0);if(a.dataset.s==='historial')loadHistory()}
@@ -1638,6 +1653,7 @@ async function startPhonePlayback(body){
   if(!r?.ok){toast(r?.error||'No pude abrirlo. Inténtalo otra vez.');return null}
   openPhonePlayer(r,body);
   if(r.audio_note)setTimeout(()=>toast('sin doblaje latino: va en inglés con subtítulos'),1200);
+  if(r.warn)setTimeout(()=>toast('⚠️ '+r.warn,7000),1700);
   return r;
 }
 function openPhonePlayer(r,body){
@@ -1999,6 +2015,7 @@ async function jugarTV(which,i,restart=false){
     toast((r.resumed?'▶ continuando: ':'▶ en la tele: ')+it.title+(kind==='show'?` T${r.season||season}E${r.episode||episode}`:'')+ep);
     if(kind==='show'&&r.missing)toast('ojo: T'+season+'E'+episode+' no está, puse el primero que hay');
     if(r.audio_note)setTimeout(()=>toast('sin doblaje latino en este título: va en inglés con subtítulos'),1200);
+    if(r.warn)setTimeout(()=>toast('⚠️ '+r.warn,7000),1700);
     loadHistory();cerrar();refresh();setTimeout(abrirTV,600);
   }else{
     it.playable=false;
@@ -2279,6 +2296,7 @@ def start_play(body: dict) -> dict:
         "audio_lang": res.get("audio_lang"),
         "audio_src": res.get("audio_src"),
         "audio_note": res.get("audio_note") or "",
+        "warn": res.get("warn") or "",
         "subs": [t["name"] for t in tracks],
         "subs_on": bool(start_active),
     }
@@ -2375,6 +2393,7 @@ def start_phone_play(body: dict) -> dict:
         "audio_lang": res.get("audio_lang"),
         "audio_src": res.get("audio_src"),
         "audio_note": res.get("audio_note") or "",
+        "warn": res.get("warn") or "",
         "subtitles": subtitles,
         "subs_on": not str(watch_ctx["subs"]).lower().startswith("off"),
         "next_episode": next_hint,
