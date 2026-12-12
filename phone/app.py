@@ -261,6 +261,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import guide  # noqa: E402  (buscador unificado, vive junto a este archivo)
 import lm  # noqa: E402  (resolvedor lookmovie: imdb -> HLS que se reproduce)
 import lat  # noqa: E402  (voz latina desde embed69: mismo imdb -> HLS doblado)
+import ani  # noqa: E402  (doblaje en inglés desde AniHQ: título -> MP4/HLS doblado)
 import free  # noqa: E402  (videoteca gratis que sí se reproduce aquí)
 
 
@@ -852,19 +853,27 @@ def play_source(imdb: str, en: str, kind: str, season: int, episode: int,
     from concurrent.futures import ThreadPoolExecutor
 
     want_es = (audio or "es").lower().startswith("es")
+    want_en = (audio or "").lower().startswith("en")
     s_arg = season if kind == "show" else 0
     e_arg = episode if kind == "show" else 0
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         f_lm = pool.submit(lm.play, imdb, en, kind, season, episode)
         f_lat = pool.submit(lat.resolve, imdb, s_arg, e_arg) if want_es else None
+        f_en = pool.submit(ani.resolve_en, en, season, episode) if want_en and kind == "show" else None
         res = f_lm.result()
         voice = f_lat.result() if f_lat else {"ok": False, "error": "pediste el audio original"}
+        en_voice = f_en.result() if f_en else {"ok": False}
     res = dict(res)
     if want_es and voice.get("ok"):
         res["play_url"] = voice["url"]
         res["referer"] = voice.get("referer") or ""
         res["audio_lang"] = "es"
         res["audio_src"] = voice.get("server") or "embed69"
+    elif want_en and en_voice.get("ok"):
+        res["play_url"] = en_voice["url"]
+        res["referer"] = en_voice.get("referer") or ""
+        res["audio_lang"] = "en"
+        res["audio_src"] = en_voice.get("server") or "anihq"
     else:
         res["play_url"] = res["url"]
         res["audio_lang"] = ORIGINAL_AUDIO.get(imdb, "en")
@@ -873,10 +882,8 @@ def play_source(imdb: str, en: str, kind: str, season: int, episode: int,
         if kind == "show" and imdb in LM_NOT_ENGLISH:
             if season in LM_NOT_ENGLISH[imdb]:
                 res["audio_lang"] = "ja"
-                res["warn"] = (f"lookmovie trae la T{season} de este título en japonés: "
-                                "no hay doblaje en inglés en las fuentes de Kubo "
-                                "(el de One Punch Man está en Crunchyroll). "
-                                "Va en japonés con subtítulos.")
+                res["warn"] = (f"lookmovie trae la T{season} de este título en japonés "
+                                "y el doblaje en inglés no respondió: va en japonés con subtítulos.")
             else:
                 res["audio_lang"] = "en"
     return res
