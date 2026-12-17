@@ -1166,6 +1166,11 @@ h2{font-size:12px;text-transform:uppercase;letter-spacing:1.2px;color:var(--mute
 .svc button.on{background:var(--acc);border-color:var(--acc);color:#fff}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}
 .card{position:relative;background:var(--card);border:1px solid var(--line);border-radius:11px;overflow:hidden;padding:0;text-align:left;color:inherit;font:inherit}
+.card.st-done .t{color:#5ad19a}
+.card.st-going .t{color:#e8a94c}
+.badge{position:absolute;top:6px;right:6px;width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;font-style:normal;font-weight:800;color:#fff;box-shadow:0 1px 6px #0009;z-index:2}
+.badge.done{background:#1f9d63}
+.badge.going{background:#d0872a}
 .card img{width:100%;aspect-ratio:2/3;object-fit:cover;background:#0d1018;display:block}
 .card .t{font-size:12px;line-height:1.25;padding:6px 7px 8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:40px}
 .card .play{position:absolute;top:6px;right:6px;background:#0f8a4a;border:1px solid #ffffff22;color:#fff;border-radius:8px;font-size:11px;padding:3px 6px;font-weight:700}
@@ -1627,6 +1632,7 @@ function paintHistory(r){
   const shown=visibleHistory();
   $('#historyList').innerHTML=shown.length?shown.map(historyCard).join(''):'<div class="empty-state"><b>'+(WATCH_ITEMS.length?'Nada en este filtro':'Aún no hay nada por aquí')+'</b>'+(WATCH_ITEMS.length?'Prueba con otra pestaña.':'Pon una película o serie y tu avance aparecerá automáticamente.')+'</div>';
   $('#clearHistory').hidden=!WATCH_ITEMS.length;
+  repaintCards();
   if(DETAIL&&$('#playbtn')&&!$('#playbtn').disabled)paintPlayBtn();
   if(DETAIL&&EPDATA.length)pickSeason(SEL.s,true);
 }
@@ -1774,9 +1780,24 @@ async function clearHistory(){
 }
 
 function card(it,which,i){
-  return `<button class="card" data-k="${which}:${i}" onclick="detalle('${which}',${i})">
+  const st=statusFor(it);
+  return `<button class="card${st?' st-'+st:''}" data-k="${which}:${i}" onclick="detalle('${which}',${i})">
     ${it.poster?`<img loading="lazy" src="${esc(it.poster)}" alt="">`:'<img alt="">'}
+    ${st?`<i class="badge ${st}" aria-hidden="true">${st==='done'?'✓':'▸'}</i>`:''}
     <div class="t">${esc(it.title)}</div></button>`;
+}
+function statusFor(it){
+  // verde = vista / naranja = en progreso, para SERIES y PELÍCULAS en toda la app
+  const kind=watchKind(it);
+  const m=WATCH_ITEMS.find(x=>watchKind(x)===kind&&sameTitle(x,it));
+  if(!m)return '';
+  if(m.completed)return 'done';
+  return ((+m.position>=15)||(+m.resume_at>0))?'going':'';
+}
+function repaintCards(){
+  const feed=$('#feed');if(feed&&FEED.length)paint(FEED,feed,'fem');
+  const res=$('#res');if(res&&RESULTS.length)paint(RESULTS,res,'res');
+  const cat=$('#catGrid');if(cat&&CAT.items.length)paint(CAT.items,cat,'cat');
 }
 function paint(list,el,which){
   el.innerHTML=list.map((it,i)=>card(it,which,i)).join('')||'<p class="hint">nada</p>';
@@ -1920,13 +1941,13 @@ function abrir(it,which,i){
     });
   }
 }
-async function cargarEps(it){
+async function cargarEps(it,fresh){
   const box=$('#epbox');if(!box)return;
   box.innerHTML='<div class="hint">leyendo temporadas y capítulos…</div>';
-  const r=await api('/api/episodes?imdb='+encodeURIComponent(it.imdb||'')+'&en='+encodeURIComponent(it.en||it.title));
+  const r=await api('/api/episodes?imdb='+encodeURIComponent(it.imdb||'')+'&en='+encodeURIComponent(it.en||it.title)+(fresh?'&fresh=1':''));
   if(!r.ok||!(r.seasons||[]).length){
-    box.innerHTML=`<div class="ep">Temporada <input id="se" type="number" min="1" value="${SEL.s}" oninput="pickManual()"> · Capítulo <input id="ep" type="number" min="1" value="${SEL.e}" oninput="pickManual()"></div>`;
-    if(r.error)box.insertAdjacentHTML('beforeend',`<div class="hint">${esc(r.error)}</div>`);
+    box.innerHTML=`<button class="b" style="margin:4px 0 10px" onclick="cargarEps(DETAIL&&DETAIL.it,true)">↻ Reintentar temporadas (${esc(r.error||'sin respuesta')})</button>
+      <div class="ep">o escríbelas a mano: Temporada <input id="se" type="number" min="1" value="${SEL.s}" oninput="pickManual()"> · Capítulo <input id="ep" type="number" min="1" value="${SEL.e}" oninput="pickManual()"></div>`;
     paintPlayBtn();return;
   }
   EPDATA=r.seasons;
@@ -2850,8 +2871,9 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             imdb = (q.get("imdb") or [""])[0].strip()
             en = (q.get("en") or [""])[0].strip()
+            fresh = (q.get("fresh") or [""])[0] == "1"
             try:
-                seasons = lm.seasons(imdb, en)
+                seasons = lm.seasons(imdb, en, fresh=fresh)
                 self._json({"ok": True, "seasons": seasons})
             except Exception as exc:  # noqa: BLE001
                 self._json({"ok": False, "error": str(exc)[:120]})

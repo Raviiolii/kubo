@@ -104,6 +104,10 @@ def search(q: str, kind: str = "movie") -> list[dict]:
         return []
     ep = "movies" if kind == "movie" else "shows"
     d = _json(f"{BASE}/api/v1/{ep}/do-search/?" + urllib.parse.urlencode({"q": q}))
+    if not d:
+        # {} significa "la videoteca no respondió" (bloqueo/rate-limit), no "vacío":
+        # el buscador real siempre devuelve {"result": [...]}.
+        raise RuntimeError("la videoteca no respondió")
     out = []
     for r in d.get("result") or []:
         slug = r.get("slug") or ""
@@ -148,7 +152,9 @@ def find(imdb: str, title: str = "", kind: str = "movie", fresh: bool = False) -
     with _LOCK:
         data = cache_read()
         hit = data.get(key)
-        fresh_enough = hit and hit.get("ts", 0) > time.time() - 3 * 86400
+        # Un "no existe" sólo se respeta 30 min: un rate-limit de LookMovie no
+        # debe congelar una serie días (los 3 días eran veneno de caché).
+        fresh_enough = hit and hit.get("ts", 0) > time.time() - (3 * 86400 if hit.get("ok") else 1800)
     # Un "no existe" cacheado con un título con sufijo puede ser falso:
     # se reintenta cuando el título trae ':' o '-'.
     stale_title = bool(title) and (":" in title or "-" in title)
@@ -160,9 +166,15 @@ def find(imdb: str, title: str = "", kind: str = "movie", fresh: bool = False) -
 
     variants = query_variants(imdb, title)
     found = None
+    errored = False
     if imdb:
         for q in variants:
-            for r in search(q, kind):
+            try:
+                results = search(q, kind)
+            except Exception:
+                errored = True
+                continue
+            for r in results:
                 if r["imdb"] == imdb:
                     found = r
                     break
@@ -171,7 +183,10 @@ def find(imdb: str, title: str = "", kind: str = "movie", fresh: bool = False) -
     if not found and title:
         cand: list[dict] = []
         for q in variants:
-            cand.extend(search(q, kind))
+            try:
+                cand.extend(search(q, kind))
+            except Exception:
+                errored = True
         want = _fold(title.split(":", 1)[0])
         exact = [r for r in cand if _fold(r["title"].split(":", 1)[0]) == want]
         found = exact[0] if exact else None
@@ -180,6 +195,10 @@ def find(imdb: str, title: str = "", kind: str = "movie", fresh: bool = False) -
             # "Interstellar Wars" no es "Interstellar": hace falta el año
             if want and _fold(first["title"]).startswith(want):
                 found = first
+
+    if not found and errored:
+        # No se cachea un "no existe" si la causa fue la videoteca caída/bloqueada.
+        raise RuntimeError("la videoteca no respondió — reintentemos en un rato")
 
     rec = {"ok": True, "slug": found["slug"], "imdb": found["imdb"], "ts": time.time()} if found else None
     with _LOCK:
@@ -344,15 +363,21 @@ def _show_storage(slug: str) -> dict:
     return st
 
 
-def seasons(imdb: str, title: str = "") -> list[dict]:
+def seasons(imdb: str, title: str = "", fresh: bool = False) -> list[dict]:
     """Temporadas y capítulos que de verdad hay: [{season, count, episodes:[1,2,…]}]."""
     key = f"eps:{imdb or _fold(title)}"
-    with _LOCK:
-        hit = cache_read().get(key)
-    if hit and hit.get("ts", 0) > time.time() - 86400 and hit.get("seasons"):
-        return hit["seasons"]
+    if not fresh:
+        with _LOCK:
+            hit = cache_read().get(key)
+        if hit and hit.get("ts", 0) > time.time() - 86400 and hit.get("seasons"):
+            return hit["seasons"]
 
-    found = find(imdb, title, "show")
+    try:
+        found = find(imdb, title, "show", fresh=fresh)
+    except RuntimeError:
+        if fresh:
+            raise
+        return seasons(imdb, title, fresh=True)  # un reintento con red viva
     if not found:
         raise RuntimeError("serie no está en la videoteca")
     st = _show_storage(found["slug"])
@@ -363,6 +388,10 @@ def seasons(imdb: str, title: str = "") -> list[dict]:
         {"season": s, "count": len(v), "episodes": sorted(v)}
         for s, v in sorted(by.items())
     ]
+    if not out:
+        # slug existente pero 0 capítulos = página bloqueada o serie recién
+        # listada; jamás cachear esto como vacío definitivo.
+        raise RuntimeError("la serie aún no lista capítulos en la videoteca")
     if out:
         with _LOCK:
             data = cache_read()

@@ -17,6 +17,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 import urllib.request
 from functools import lru_cache
 from pathlib import Path
@@ -276,19 +278,39 @@ def offerings(offers: list[dict]) -> list[dict]:
     return uniq
 
 
-@lru_cache(maxsize=64)
+# Caché con caducidad: en un servidor 24/7 un lru_cache congela "lo popular"
+# hasta el siguiente reinicio. Tendencias=3 h, bûsqueda=24 h.
+_TTL_CACHE: dict = {}
+_TTL_LOCK = threading.Lock()
+
+
+def _ttl_cached(name: str, ttl: float, fn):
+    now = time.time()
+    with _TTL_LOCK:
+        hit = _TTL_CACHE.get(name)
+        if hit and hit[0] > now - ttl:
+            return hit[1]
+    val = fn()
+    with _TTL_LOCK:
+        _TTL_CACHE[name] = (now, val)
+    return val
+
+
 def _search_cached(q: str, n: int) -> tuple:
-    data = _post({"query": QUERY, "variables": {"c": "MX", "l": "es", "l2": "en", "q": q, "n": n}})
-    edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
-    return _shape(edges)
+    def go():
+        data = _post({"query": QUERY, "variables": {"c": "MX", "l": "es", "l2": "en", "q": q, "n": n}})
+        edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
+        return _shape(edges)
+    return _ttl_cached(f"search:{q}:{n}", 86400, go)
 
 
-@lru_cache(maxsize=4)
 def popular(n: int = 24) -> tuple:
     """Lo más visto en México, de todas las plataformas."""
-    data = _post({"query": POPULAR_QUERY, "variables": {"c": "MX", "l": "es", "l2": "en", "n": n}})
-    edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
-    return _shape(edges)
+    def go():
+        data = _post({"query": POPULAR_QUERY, "variables": {"c": "MX", "l": "es", "l2": "en", "n": n}})
+        edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
+        return _shape(edges)
+    return _ttl_cached(f"popular:{n}", 3 * 3600, go)
 
 
 def _shape(edges: list[dict]) -> tuple:
@@ -379,11 +401,12 @@ def trending(n: int = 24) -> list[dict]:
         return []
 
 
-@lru_cache(maxsize=32)
 def _provider_cached(short: str, n: int) -> tuple:
-    data = _post({"query": BY_PROVIDER, "variables": {"c": "MX", "l": "es", "l2": "en", "n": n, "o": 0, "p": [short]}})
-    edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
-    return _shape(edges)
+    def go():
+        data = _post({"query": BY_PROVIDER, "variables": {"c": "MX", "l": "es", "l2": "en", "n": n, "o": 0, "p": [short]}})
+        edges = ((data.get("data") or {}).get("popularTitles") or {}).get("edges") or []
+        return _shape(edges)
+    return _ttl_cached(f"prov:{short}:{n}", 3 * 3600, go)
 
 
 def by_provider(short: str, n: int = 24) -> list[dict]:
