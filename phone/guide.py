@@ -484,6 +484,80 @@ def provider_list() -> list[dict]:
     return [{"id": s, "name": name, "app": app, "free": free} for s, name, app, free in PROVIDERS]
 
 
+# Géneros (slugs cortos reales de JustWatch: drm/cmy/hrr/… verificados en vivo).
+# (géneros, object_types) — None en ambos = todo el catálogo MX por popularidad.
+GENRE_FILTERS: dict[str, tuple] = {
+    "peliculas":    (None, ["MOVIE"]),
+    "series":       (None, ["SHOW"]),
+    "documentales": (["doc"], None),
+    "drama":        (["drm"], None),
+    "comedia":      (["cmy"], None),
+    "terror":       (["hrr"], None),
+    "scifi":        (["scf"], None),
+    "accion":       (["act"], None),
+    "animacion":    (["ani"], None),
+    "romance":      (["rma"], None),
+    "infantil":     (["fml"], None),
+    "musica":       (["msc"], None),
+    "historia":     (["hst"], None),
+    "fantasia":     (["fnt"], None),
+}
+
+GBROWSE = """
+query GB($c: Country!, $l: Language!, $l2: Language!, $n: Int!, $o: Int!, $g: [String!], $ots: [ObjectType!]) {
+  popularTitles(country: $c, first: $n, offset: $o, sortBy: POPULAR, filter: {genres: $g, objectTypes: $ots}) {
+    totalCount
+    edges {
+      node {
+        objectType
+        content(country: $c, language: $l) {
+          title
+          originalYear: originalReleaseYear
+          originalTitle
+          shortDescription
+          posterUrl
+          externalIds { imdbId tmdbId }
+        }
+        en: content(country: $c, language: $l2) { title }
+        offers(country: $c, platform: WEB) {
+          monetizationType
+          standardWebURL
+          package { clearName }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def browse_genre(key: str, offset: int = 0, n: int = 42) -> dict:
+    """Catálogo paginado por género o tipo (para las categorías de inicio)."""
+    if key not in GENRE_FILTERS:
+        return {"items": [], "total": 0, "offset": offset, "error": "género desconocido"}
+    genres, types = GENRE_FILTERS[key]
+
+    def fetch():
+        data = _post(
+            {
+                "query": GBROWSE,
+                "variables": {
+                    "c": "MX", "l": "es", "l2": "en",
+                    "n": max(1, min(60, n)), "o": max(0, offset),
+                    "g": genres, "ots": types,
+                },
+            }
+        )
+        block = ((data.get("data") or {}).get("popularTitles") or {})
+        return block.get("totalCount") or 0, _shape(block.get("edges") or [])
+
+    try:
+        total, items = _ttl_cached(f"gb:{key}:{offset}:{n}", 3 * 3600, fetch)
+    except Exception:  # noqa: BLE001
+        return {"items": [], "total": 0, "offset": offset, "error": "sin datos"}
+    return {"items": list(items), "total": total, "offset": offset}
+
+
 def warm() -> None:
     """Deja la caché caliente para que la primera búsqueda no tarde."""
     for t in ("interstellar", "coco", "el chavo", "novela", "terror"):

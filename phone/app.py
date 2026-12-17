@@ -1368,8 +1368,10 @@ button:disabled{opacity:.55}
   <h2 style="display:flex;align-items:center">Tus plataformas
     <button class="mini" onclick="elegir()" title="elegir cuáles uso">⚙</button></h2>
   <div class="svc" id="svc"></div>
-  <h2>Tendencias</h2>
+  <h2>Explora <span id="gcount" class="meta2" style="font-size:12px;font-weight:400"></span></h2>
+  <div class="svc" id="gchips"></div>
   <div id="feed" class="grid"></div>
+  <div id="feedmore" style="height:24px"></div>
 </section>
 
 <section id="s-historial">
@@ -1795,7 +1797,8 @@ function statusFor(it){
   return ((+m.position>=15)||(+m.resume_at>0))?'going':'';
 }
 function repaintCards(){
-  const feed=$('#feed');if(feed&&FEED.length)paint(FEED,feed,'fem');
+  const feed=$('#feed');
+  if(feed){if(GEN.k){if(GEN.items.length)paint(GEN.items,feed,'gen')}else if(FEED.length)paint(FEED,feed,'fem')}
   const res=$('#res');if(res&&RESULTS.length)paint(RESULTS,res,'res');
   const cat=$('#catGrid');if(cat&&CAT.items.length)paint(CAT.items,cat,'cat');
 }
@@ -1804,13 +1807,46 @@ function paint(list,el,which){
 }
 
 // ---------------------------------------------------------------- inicio --
+const GENRES=[["🔥 Tendencias",""],["🎬 Películas","peliculas"],["📺 Series","series"],["🎥 Documentales","documentales"],["🎭 Drama","drama"],["😂 Comedia","comedia"],["👻 Terror","terror"],["🚀 Sci-Fi","scifi"],["💥 Acción","accion"],["✨ Animación","animacion"],["❤️ Romance","romance"],["🧒 Infantil","infantil"],["🎵 Música","musica"],["🏛️ Historia","historia"],["🐉 Fantasía","fantasia"]];
+let GEN={k:"",items:[],total:0,off:0,busy:false};
+function paintGChips(){
+  $('#gchips').innerHTML=GENRES.map(([n,k])=>`<button class="${GEN.k===k?'on':''}" onclick="setGenre('${k}')">${n}</button>`).join('');
+}
+async function setGenre(k){
+  GEN.k=k;GEN.busy=false;paintGChips();
+  const g=$('#gcount');if(g)g.textContent='';
+  if(!k){GEN.items=[];GEN.off=0;GEN.total=0;$('#feed').innerHTML='<p class="hint">cargando…</p>';loadHome();return}
+  GEN.items=[];GEN.off=0;GEN.total=0;
+  $('#feed').innerHTML='<p class="hint">cargando…</p>';
+  await loadFeed(false);
+}
+async function loadFeed(more){
+  if(!GEN.k||GEN.busy)return;
+  if(more&&GEN.total&&GEN.off>=GEN.total)return;
+  GEN.busy=true;
+  const r=await api(`/api/genre?k=${GEN.k}&o=${GEN.off}&n=42`);
+  GEN.busy=false;
+  if(!r.ok||!(r.items||[]).length){
+    if(!more)$('#feed').innerHTML=`<p class="hint">${esc(r.error||'sin resultados')} <button class="b" onclick="setGenre(GEN.k)">↻ Reintentar</button></p>`;
+    if(more)GEN.total=GEN.off; // no reintentar el mismo borde
+    return;
+  }
+  const items=r.items||[];
+  GEN.items=more?GEN.items.concat(items):items;
+  GEN.off=GEN.items.length;GEN.total=r.total||0;
+  const gc=$('#gcount');if(gc)gc.textContent=GEN.total?`${GEN.off} de ${GEN.total}`:'';
+  if(!more)paint(GEN.items,$('#feed'),'gen');
+  else $('#feed').insertAdjacentHTML('beforeend',items.map((it,i)=>card(it,'gen',GEN.items.length-items.length+i)).join(''));
+  marcar(GEN.items);
+}
+new IntersectionObserver(e=>{if(e[0].isIntersecting&&GEN.k&&$('#s-inicio').classList.contains('on'))loadFeed(true)}).observe($('#feedmore'));
 async function loadHome(){
   const r=await api('/api/services');
   SERVICES=r.all||[];PICKED=r.services||[];
-  paintServices();
+  paintServices();paintGChips();
   const h=await api('/api/home');
   FEED=h.items||[];
-  paint(FEED,$('#feed'),'fem');
+  if(!GEN.k)paint(FEED,$('#feed'),'fem');
   marcar(FEED);
 }
 function paintServices(){
@@ -1832,7 +1868,7 @@ async function pickSvc(id){
   const r=await api('/api/services',{services:PICKED});
   paintServices();
   FEED=r.items||[];
-  paint(FEED,$('#feed'),'fem');
+  if(!GEN.k)paint(FEED,$('#feed'),'fem');
   marcar(FEED);
 }
 
@@ -1885,7 +1921,7 @@ async function marcar(list){
 function repintar(){
   document.querySelectorAll('.card[data-k]').forEach(c=>{
     const [w,i]=c.dataset.k.split(':');
-    const it=(w==='cat'?CAT.items:w==='fem'?FEED:RESULTS)[+i];
+    const it=(w==='gen'?GEN.items:w==='cat'?CAT.items:w==='fem'?FEED:RESULTS)[+i];
     if(!it)return;
     const v=PLAYABLE[key(it)];
     if(v===undefined)return;
@@ -1991,7 +2027,7 @@ async function toggleDetailWatched(){
   await markEpisode(it,s,e,!saved?.completed);
 }
 function detalle(which,i){
-  const it=(which==='cat'?CAT.items:which==='fem'?FEED:RESULTS)[i];
+  const it=(which==='gen'?GEN.items:which==='cat'?CAT.items:which==='fem'?FEED:RESULTS)[i];
   if(it)abrir(it,which,i);
 }
 function cerrar(){$('#sheet').className='';DETAIL=null}
@@ -2004,7 +2040,7 @@ function setPref(kind,val){
   if(kind==='subs'&&SEL_SUBS==='es'&&SEL_AUDIO==='es')toast('con voz en español no hacen falta los subtítulos');
 }
 
-function detailItem(which,i){return which==='watch'?DETAIL?.it:(which==='cat'?CAT.items:which==='fem'?FEED:RESULTS)[i]||null}
+function detailItem(which,i){return which==='watch'?DETAIL?.it:(which==='gen'?GEN.items:which==='cat'?CAT.items:which==='fem'?FEED:RESULTS)[i]||null}
 async function jugar(which,i,restart=false){
   const it=detailItem(which,i);
   if(!it)return;
@@ -2838,6 +2874,17 @@ class Handler(BaseHTTPRequestHandler):
             q = (qs.get("q", [""])[0] or "").strip()
             res = guide.browse(prov, off, n, q)
             self._json({"ok": True, **res})
+            return
+        if path == "/api/genre":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            key = (qs.get("k", [""])[0] or "").strip()
+            try:
+                off = max(0, int(qs.get("o", ["0"])[0] or 0))
+                n = max(1, min(60, int(qs.get("n", ["42"])[0] or 42)))
+            except ValueError:
+                off, n = 0, 42
+            res = guide.browse_genre(key, off, n)
+            self._json({"ok": not res.get("error"), **res})
             return
         if path == "/api/providers":
             self._json({"ok": True, "items": guide.provider_list()})
