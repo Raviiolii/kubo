@@ -20,6 +20,7 @@ import json
 import math
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -47,14 +48,20 @@ CATALOG = Path(os.environ.get("KUBO_CATALOG", str(HOME / "kubo/roku/app/data/cat
 PLUTO_CACHE = CACHE / "pluto_es.json"
 
 def _lan_ip() -> str:
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("1.1.1.1", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except Exception:
-        return "192.168.68.113"
+    """IP LAN de ESTA máquina. El fallback era 192.168.68.113 (el portátil, que
+    se suspende): si ya no se puede resolver, 127.0.0.1 y ensure_proxy() repinta
+    la IP apenas vuelva la red — el video jamás debe depender del portátil."""
+    for target in (("1.1.1.1", 80), ("8.8.8.8", 53), ("192.168.68.6", 53)):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(2)
+            s.connect(target)
+            ip = s.getsockname()[0]
+            s.close()
+            return ip
+        except Exception:
+            continue
+    return "127.0.0.1"
 
 PROXY = os.environ.get("KUBO_PROXY", f"http://{_lan_ip()}:8766")
 PLUTO_API = "https://api.pluto.tv/v2/channels?lang=es"
@@ -711,6 +718,78 @@ def watch_worker() -> None:
         capture_watch()
 
 
+REVIVE_LIMIT = 3  # intentos por título: no recargar para siempre un enlace muerto
+_PROXY_SPAWN_AT = 0.0  # enfriamiento: revive_worker llama a ensure_proxy cada 8 s
+
+
+def revive_worker() -> None:
+    """Perro guardián del receptor: si el video muere a mitad (se vació el buffer,
+    cayó el token del CDN, se fue la Wi-Fi) lo reanuda SOLO desde la última posición
+    con un enlace recién resuelto. Respeta lo deliberado: no revive un stop
+    (CANCELLED) ni un FINISHED, y un PAUSED no gasta el reloj de estancamiento."""
+    cur_id, tries = "", 0
+    stall_pos, stall_at = 0.0, 0.0
+    while True:
+        time.sleep(8)
+        try:
+            ensure_proxy()
+            with PLAY_LOCK:
+                last = dict(LAST_PLAY)
+            watch_id = str(last.get("id") or "")
+            if not watch_id:
+                cur_id, tries = "", 0
+                stall_pos, stall_at = 0.0, 0.0
+                continue
+            if watch_id != cur_id:  # título nuevo: ficha limpia
+                cur_id, tries = watch_id, 0
+                stall_pos, stall_at = 0.0, 0.0
+            if time.time() - float(last.get("started_at") or 0) < 45:
+                continue  # todavía lo está cargando el receptor
+            if tries >= REVIVE_LIMIT:
+                continue
+            cast = cast_device(wait=2)
+            if cast is None:
+                continue
+            st = fresh_status(cast, wait=0.4)
+            if st is None:
+                continue
+            sid = getattr(st, "media_session_id", None)
+            expected = last.get("session_id")
+            try:
+                if sid and expected and int(sid) != int(expected):
+                    continue  # ya mandaron otra cosa a la tele
+            except (TypeError, ValueError):
+                pass
+            state = str(st.player_state or "").upper()
+            reason = str(st.idle_reason or "").upper()
+            pos = float(st.adjusted_current_time or st.current_time or 0)
+            dur = float(st.duration or 0)
+            if state == "PAUSED":
+                stall_pos, stall_at = 0.0, 0.0
+                continue
+            broken = state == "IDLE" and reason == "ERROR"
+            if state in ("PLAYING", "BUFFERING") and dur > 0:
+                if pos > stall_pos + 2:
+                    stall_pos, stall_at, tries = pos, time.time(), 0
+                elif not stall_at:
+                    stall_pos, stall_at = pos, time.time()
+                elif time.time() - stall_at > 60:
+                    broken = True  # 60 s sin avanzar: buffer muerto
+            if not broken:
+                continue
+            tries += 1
+            PROFILE_LOCAL.profile_id = str(last.get("profile_id") or "")
+            body = {k: last.get(k) for k in
+                    ("imdb", "en", "title", "kind", "season", "episode",
+                     "audio", "subs", "poster", "year")}
+            body["resume"] = True
+            body["next_episode"] = None
+            if start_play(body).get("ok"):
+                stall_pos, stall_at = 0.0, 0.0
+        except Exception:  # noqa: BLE001 - este hilo jamás se cae
+            stall_pos, stall_at = 0.0, 0.0
+
+
 GUESS_TYPE = {
     ".m3u8": "application/x-mpegURL",
     ".mp4": "video/mp4",
@@ -1075,11 +1154,16 @@ def pluto_items() -> list[dict]:
 
 
 def ensure_proxy() -> None:
-    """The dongle needs the HLS proxy for Pluto (it rejects AES-128 playlists)."""
-    import socket
-
+    """The dongle needs the HLS proxy for Pluto (it rejects AES-128 playlists).
+    Levanta el proxy local y, si el servicio arrancó sin red, repinta la IP:
+    revive_worker lo llama en bucle, así que se auto-sanó en ~8 s."""
+    global PROXY
     if os.environ.get("KUBO_EXTERNAL_PROXY") == "1":
         return
+    if not os.environ.get("KUBO_PROXY"):
+        lan = _lan_ip()
+        if lan != "127.0.0.1" and urllib.parse.urlparse(PROXY).hostname != lan:
+            PROXY = f"http://{lan}:8766"
     proxy = urllib.parse.urlparse(PROXY)
     host, port = proxy.hostname or "127.0.0.1", proxy.port or 8766
     with socket.socket() as s:
@@ -1087,6 +1171,10 @@ def ensure_proxy() -> None:
         if s.connect_ex((host, port)) == 0:
             return
     kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    global _PROXY_SPAWN_AT
+    if time.time() - _PROXY_SPAWN_AT < 15:
+        return
+    _PROXY_SPAWN_AT = time.time()
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     else:
@@ -2337,6 +2425,7 @@ def start_play(body: dict) -> dict:
                 "session_id": session_id,
                 "position": start_at,
                 "captured_at": 0,
+                "started_at": time.time(),
                 "playing_audio": res.get("audio_lang") or "en",
                 "audio_src": res.get("audio_src") or "",
                 "next_episode": next_hint if kind == "show" else None,
@@ -3265,6 +3354,7 @@ def main(argv: list[str]) -> int:
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     srv.daemon_threads = True
     threading.Thread(target=watch_worker, name="kubo-watch-progress", daemon=True).start()
+    threading.Thread(target=revive_worker, name="kubo-revive", daemon=True).start()
     print(f"kubo-phone on http://{a.bind}:{a.port}", flush=True)
     srv.serve_forever()
     return 0
