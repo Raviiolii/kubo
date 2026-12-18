@@ -41,7 +41,7 @@ CACHE = Path(os.environ.get("KUBO_CACHE", str(HOME / "agent-workspace/out/castct
 ROKU = BIN / ("roku.py" if os.name == "nt" else "roku")
 ROKU_CMD = [sys.executable, str(ROKU)] if os.name == "nt" else [str(ROKU)]
 ROKU_IP = os.environ.get("KUBO_ROKU_IP", "192.168.68.101")
-CAST_IP = "192.168.68.110"  # la IP se resuelve en cast_ip(); esto es solo un arranque
+CAST_IP = ""  # la IP real la resuelve castfind; un seed fijo ya mordió (era la cámara, no el dongle)
 CAST_FIND = BIN / "castfind.py"
 KODI = "http://[::1]:8080/jsonrpc"
 CATALOG = Path(os.environ.get("KUBO_CATALOG", str(HOME / "kubo/roku/app/data/catalog.json")))
@@ -309,6 +309,46 @@ def home_feed() -> list[dict]:
     return merged[:60]
 
 
+def _patch_pychromecast_hosts() -> None:
+    """zeroconf ≥0.13x devuelve IPv4Address en vez de str y pychromecast 14.1 se lo
+    pasa tal cual a getaddrinfo → TypeError que MATA el ConnectionThread: el dongle
+    queda 'conectado' con estado congelado y los /api/now expiran (parón del
+    18/dic). Normalizar a str arregla todos los caminos mDNS."""
+    try:
+        import pychromecast.dial as pcd
+        if getattr(pcd, "_kubo_host_str_patch", False):
+            return
+        _orig = pcd.get_host_from_zc_service_info
+
+        def _safe(service_info):
+            host, port = _orig(service_info)
+            return (str(host) if host is not None else None, port)
+
+        pcd.get_host_from_zc_service_info = _safe
+
+        # socket_client hizo `from .dial import get_host_from_service` al importar:
+        # hay que re-vincular TAMBIÉN ahí, o el reconnect interno sigue viendo la
+        # versión sin normalizar (el parpazo zombie que sobrevivió al primer fix).
+        _ogfs = pcd.get_host_from_service
+
+        def _safe_gfs(service, zconf):
+            host, port, info = _ogfs(service, zconf)
+            return (str(host) if host is not None else None, port, info)
+
+        pcd.get_host_from_service = _safe_gfs
+        try:
+            import pychromecast.socket_client as scm
+            scm.get_host_from_service = _safe_gfs
+        except Exception:  # noqa: BLE001
+            pass
+        pcd._kubo_host_str_patch = True
+    except Exception:  # noqa: BLE001 - sin pychromecast (otras máquinas) sigue vivo
+        pass
+
+
+_patch_pychromecast_hosts()
+
+
 def cast_drop() -> None:
     """Suelta la conexión con el dongle (cada reconexión deja una sesión abierta)."""
     global CAST
@@ -321,49 +361,64 @@ def cast_drop() -> None:
             pass
 
 
-def cast_device(wait: float = 12.0, max_age: float = 600.0):
-    """Conexión con el Chromecast. Se renueva cada `max_age` segundos: un socket
-    viejo se queda con el estado de hace media hora y los LOAD se pierden."""
+def cast_device(wait: float = 12.0, max_age: float = 900.0):
+    """Conexión con el Chromecast. La vieja JAMÁS se descarta hasta que la nueva
+    esté probada en pie: un refresco fallido (castfind flojo, dongle dormido) no
+    puede dejar al pipe sin mando, que era otra forma de morir."""
     global CAST, CAST_AT
     with LOCK:
-        if CAST is not None:
-            fresh = (time.time() - CAST_AT) < max_age
+        cur = CAST
+        if cur is not None and (time.time() - CAST_AT) < max_age:
             try:
-                _ = CAST.status
-                if fresh:
-                    return CAST
+                _ = cur.status
+                return cur
             except Exception:  # noqa: BLE001
-                pass
-        old, CAST = CAST, None
-        if old is not None:
-            try:
-                old.disconnect(timeout=3)
-            except Exception:  # noqa: BLE001
-                pass
+                pass  # cache podrida: se reconstruye abajo
         from uuid import UUID
         from pychromecast import Chromecast
         from pychromecast.models import CastInfo, HostServiceInfo
 
         ip = cast_ip()
-        if not ip:
+        new = None
+        if ip:
+            try:
+                info = CastInfo(
+                    {HostServiceInfo(ip, 8009)},
+                    UUID("646f5fa7-caae-55ce-7a4e-8f6c79755774"),
+                    "Chromecast",
+                    "Chromecast",
+                    ip,
+                    8009,
+                    "cast",
+                    None,
+                )
+                cand = Chromecast(cast_info=info, tries=1, retry_wait=1, timeout=3)
+                cand.wait(timeout=wait)
+                new = cand
+            except Exception:  # noqa: BLE001
+                new = None
+        if new is None:
+            # sin conexión nueva: conservar la vieja si todavía responde
+            if cur is not None:
+                try:
+                    _ = cur.status
+                    return cur
+                except Exception:  # noqa: BLE001
+                    pass
+            CAST, CAST_AT = None, 0.0
+            if cur is not None:
+                try:
+                    cur.disconnect(timeout=3)
+                except Exception:  # noqa: BLE001
+                    pass
             return None
-        try:
-            info = CastInfo(
-                {HostServiceInfo(ip, 8009)},
-                UUID("646f5fa7-caae-55ce-7a4e-8f6c79755774"),
-                "Chromecast",
-                "Chromecast",
-                ip,
-                8009,
-                "cast",
-                None,
-            )
-            cast = Chromecast(cast_info=info, tries=1, retry_wait=1, timeout=3)
-            cast.wait(timeout=wait)
-        except Exception:  # noqa: BLE001
-            return None
-        CAST, CAST_AT = cast, time.time()
-        return cast
+        if cur is not None:
+            try:
+                cur.disconnect(timeout=3)
+            except Exception:  # noqa: BLE001
+                pass
+        CAST, CAST_AT = new, time.time()
+        return new
 
 
 def fresh_status(cast, wait: float = 1.4):
@@ -718,17 +773,26 @@ def watch_worker() -> None:
         capture_watch()
 
 
-REVIVE_LIMIT = 3  # intentos por título: no recargar para siempre un enlace muerto
+REVIVE_LIMIT = 3      # intentos seguidos fallidos antes de enfriar
+REVIVE_COOLDOWN = 300  # enfriado: reintenta cada 5 min — un título jamás muere del todo
 _PROXY_SPAWN_AT = 0.0  # enfriamiento: revive_worker llama a ensure_proxy cada 8 s
 
 
 def revive_worker() -> None:
-    """Perro guardián del receptor: si el video muere a mitad (se vació el buffer,
-    cayó el token del CDN, se fue la Wi-Fi) lo reanuda SOLO desde la última posición
-    con un enlace recién resuelto. Respeta lo deliberado: no revive un stop
-    (CANCELLED) ni un FINISHED, y un PAUSED no gasta el reloj de estancamiento."""
-    cur_id, tries = "", 0
+    """Perro guardián del receptor: si el video muere a mitad (buffer vacío, token
+    caído, Wi-Fi cortada, socket del dongle a medio morir) lo reanuda SOLO desde la
+    última posición con un enlace recién resuelto.
+
+    Lo que respeta: stop (IDLE/CANCELLED), FINISHED y una pausa hecha desde la app
+    (user_pause_at). Lo que NO se fía: `adjusted_current_time` EXTRAPOLA y muestra
+    avance con el socket muerto — aquí manda `current_time` crudo, que solo avanza
+    si el receptor de verdad reporta. Ante cualquier fallo de lectura se tira la
+    conexión con cast_drop() para reencontrar al dongle vivo en el ciclo siguiente."""
+    cur_id = ""
+    tries = 0
+    last_try_at = 0.0
     stall_pos, stall_at = 0.0, 0.0
+    prev_state = ""
     while True:
         time.sleep(8)
         try:
@@ -738,46 +802,59 @@ def revive_worker() -> None:
             watch_id = str(last.get("id") or "")
             if not watch_id:
                 cur_id, tries = "", 0
-                stall_pos, stall_at = 0.0, 0.0
+                stall_pos, stall_at, last_try_at = 0.0, 0.0, 0.0
                 continue
             if watch_id != cur_id:  # título nuevo: ficha limpia
                 cur_id, tries = watch_id, 0
-                stall_pos, stall_at = 0.0, 0.0
+                stall_pos, stall_at, last_try_at = 0.0, 0.0, 0.0
             if time.time() - float(last.get("started_at") or 0) < 45:
                 continue  # todavía lo está cargando el receptor
-            if tries >= REVIVE_LIMIT:
+            if tries >= REVIVE_LIMIT and time.time() - last_try_at < REVIVE_COOLDOWN:
                 continue
-            cast = cast_device(wait=2)
-            if cast is None:
-                continue
-            st = fresh_status(cast, wait=0.4)
-            if st is None:
-                continue
-            sid = getattr(st, "media_session_id", None)
-            expected = last.get("session_id")
+            broken = False
             try:
+                cast = cast_device(wait=2)
+                if cast is None:
+                    cast_drop()
+                    continue
+                st = fresh_status(cast, wait=0.6)
+                sid = getattr(st, "media_session_id", None)
+                expected = last.get("session_id")
                 if sid and expected and int(sid) != int(expected):
                     continue  # ya mandaron otra cosa a la tele
-            except (TypeError, ValueError):
-                pass
-            state = str(st.player_state or "").upper()
-            reason = str(st.idle_reason or "").upper()
-            pos = float(st.adjusted_current_time or st.current_time or 0)
-            dur = float(st.duration or 0)
-            if state == "PAUSED":
-                stall_pos, stall_at = 0.0, 0.0
+                state = str(st.player_state or "").upper()
+                reason = str(st.idle_reason or "").upper()
+                pos = float(st.current_time or 0)  # CRUDO: no extrapola
+                dur = float(st.duration or 0)
+            except Exception:  # noqa: BLE001 - socket podrido: tirar y reconectar
+                cast_drop()
+                prev_state = ""
                 continue
-            broken = state == "IDLE" and reason == "ERROR"
+            user_pause = time.time() - float(last.get("user_pause_at") or 0) < 120
+            if state == "PAUSED":
+                if user_pause:
+                    stall_pos, stall_at = 0.0, 0.0
+                    prev_state = state
+                    continue
+                # PAUSED tras BUFFERING sin orden de la app = se murió el buffer
+                broken = prev_state == "BUFFERING"
+            else:
+                broken = state == "IDLE" and reason == "ERROR"
             if state in ("PLAYING", "BUFFERING") and dur > 0:
-                if pos > stall_pos + 2:
+                if pos > stall_pos + 2 or pos < stall_pos - 3:
+                    # avanzó (o seek/vuelta atrás deliberado): reloj a cero
                     stall_pos, stall_at, tries = pos, time.time(), 0
                 elif not stall_at:
                     stall_pos, stall_at = pos, time.time()
                 elif time.time() - stall_at > 60:
-                    broken = True  # 60 s sin avanzar: buffer muerto
+                    broken = True  # 60 s sin avanzar: buffer o mando muertos
+            if state in ("PLAYING", "BUFFERING", "IDLE", "PAUSED"):
+                prev_state = state
             if not broken:
                 continue
             tries += 1
+            last_try_at = time.time()
+            cast_drop()  # mando podrido: LOAD nuevo con socket nuevo
             PROFILE_LOCAL.profile_id = str(last.get("profile_id") or "")
             body = {k: last.get(k) for k in
                     ("imdb", "en", "title", "kind", "season", "episode",
@@ -786,6 +863,7 @@ def revive_worker() -> None:
             body["next_episode"] = None
             if start_play(body).get("ok"):
                 stall_pos, stall_at = 0.0, 0.0
+                prev_state = ""
         except Exception:  # noqa: BLE001 - este hilo jamás se cae
             stall_pos, stall_at = 0.0, 0.0
 
@@ -1032,13 +1110,16 @@ def chromecast_input() -> str:
     if not ports:
         return "tvinput.hdmi1"
     # El dongle reporta standby=False solo cuando ve una pantalla encendida.
+    # (probe HTTP directo: get_chromecasts crea threads zeroconf que, con este
+    # pychromecast+zeroconf, mueren en getaddrinfo y dejan mando zombi).
+    ip = cast_ip()
+    if not ip:
+        return ports[0]
     try:
-        import pychromecast
-
-        casts, browser = pychromecast.get_chromecasts(known_hosts=[cast_ip()], timeout=5)
-        browser.stop_discovery()
-        if casts:
-            return "tvinput.hdmi1"
+        with urllib.request.urlopen(
+                f"http://{ip}:8008/setup/eureka_info", timeout=2.5) as r:
+            json.loads(r.read(8192))  # responde = dongle vivo en el HDMI1
+        return "tvinput.hdmi1"
     except Exception:  # noqa: BLE001
         pass
     return ports[0]
@@ -1053,11 +1134,15 @@ def cast_control(action: str, value: float) -> tuple[bool, str]:
         mc.play()
     elif action == "pause":
         mc.pause()
+        with PLAY_LOCK:
+            LAST_PLAY["user_pause_at"] = time.time()
     elif action == "stop":
         mc.stop()
     elif action == "toggle":
         if mc.status.player_state == "PLAYING":
             mc.pause()
+            with PLAY_LOCK:
+                LAST_PLAY["user_pause_at"] = time.time()
         else:
             mc.play()
     elif action in ("seek", "seekto"):
