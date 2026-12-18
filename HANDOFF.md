@@ -18,6 +18,22 @@ respawn del castproxy con cooldown 15 s, e **`revive_worker`**: cada 8 s; si el 
 Probado en vivo: mataron el proxy a mitad de Parásitos → reconectó solo, 23 min y siguen.
 Debian tiene sleep/suspend/hibernate **masked**. Lo del portátil: ya no toca la ruta de video.
 
+**⚠️ MISMO DÍA, v2 (`74159a7`) — el fix original SE PARÓ otra vez a los 10 min de verla.** Dos
+cegueras del watchdog v1: (1) **pychromecast 14.1.1 + zeroconf 0.154.1**: `get_host_from_zc_service_info`
+deuelve `IPv4Address` (no str) → `getaddrinfo` TypeError → el ConnectionThread de todo objeto
+resuelto por mDNS **muere y deja un mando zombi** (estado congelado, /api/now expirando cada 40 s —
+la ceguera total a las 16:42; lo dispara `chromecast_input`/`get_chromecasts` y el refresco de
+`cast_device` tiraba EL BUENO para construir otro zombi). (2) El watchdog medía con
+`adjusted_current_time`, que **extrapola**: socket muerto = «sigue avanzando» infinito.
+Fix deployado: parche `str()` en `get_host_from_service` en los DOS namespaces (dial +
+socket_client), `chromecast_input` por HTTP eureka_info (cero threads zeroconf), `cast_device`
+nunca descarta la conexión viva hasta tener una **probada**, detección con `current_time` CRUDO,
+`PAUSED` tras `BUFFERING` sin orden de app = buffer muerto, pausas humanas rastreadas con
+`user_pause_at` (no las pisa), y revive con cooldown 5 min en vez de rendirse para siempre.
+Probado cortando el feed de la TV 100 s con el watchdog armado: IDLE → re-LOAD solo ~40 s →
+avance perfecto en tiempo real, 0 traceback. Moraleja: matar el proxy NO prueba el watchdog —
+hay que armarlo (si el servicio se reinició, `LAST_PLAY` está vacío y está desarmado).
+
 ## 0. CÓMO SE ENCIENDE (nada arranca solo — decisión del 8-oct-2026)
 
 ```
