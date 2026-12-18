@@ -2,6 +2,22 @@
 
 > Lee esto primero. Todo lo demás son detalles.
 
+## ⭐ ÚLTIMO — 18/dic/2026: «la peli se seguía parando» (commit `88325aa`, desplegado en Debian)
+
+**Causa raíz:** `app.py` usaba `socket` en `_lan_ip()` a nivel de módulo pero el `import socket`
+estaba solo dentro de `ensure_proxy()` → `NameError` silencioso atrapado por el `except` →
+siempre el fallback hardcodeado **192.168.68.113 (el portátil)**. Todas las pelis del Kubo
+iban de Debian → portátil (Wi-Fi) → TV; el portátil se suspende (ese día durmió 17.8 h) →
+buffer del Chromecast se vacía → IDLE/ERROR → y nada había que lo reviviera.
+
+**Fix:** `import socket` de módulo (PROXY = .201 en Debian), `_lan_ip()` con 3 destinos y
+repintado perezoso de PROXY en `ensure_proxy()` (el servicio puede arrancar antes del Wi-Fi),
+respawn del castproxy con cooldown 15 s, e **`revive_worker`**: cada 8 s; si el receptor cae
+`IDLE+ERROR` o lleva 60 s sin avanzar, recarga con enlace freshly resuelto desde la posición
+-guardada (máx 3 intentos por título; respeta PAUSED, stop-CANCELLED y FINISHED).
+Probado en vivo: mataron el proxy a mitad de Parásitos → reconectó solo, 23 min y siguen.
+Debian tiene sleep/suspend/hibernate **masked**. Lo del portátil: ya no toca la ruta de video.
+
 ## 0. CÓMO SE ENCIENDE (nada arranca solo — decisión del 8-oct-2026)
 
 ```
