@@ -2,7 +2,30 @@
 
 > Lee esto primero. Todo lo demás son detalles.
 
-## ⭐ ÚLTIMO — 18/dic/2026: «la peli se seguía parando» (commit `88325aa`, desplegado en Debian)
+## ⭐ ÚLTIMO — 19/dic/2026: «se corta y sale la pantalla de casting» → castproxy v4 read-ahead (`02e582b` en `~/agent-workspace`) + revive v3 (`3390a43`)
+El log `[revive]` (nuevo, en journal de Debian) atrapó la verdad con Rick y Morty: **stalls cada
+2–3 min** (`stall pos=176/248/424…`) con `502 upstream: The read operation timed out` desde
+`srvNNN.fratitalite.space` — NO era caducidad de enlace ni el watchdog ciego: los hosts espejo de
+lookmovie se traban o entregan **más lento que realtime**. El receiver pedía el segmento, el proxy
+rebotaba el primer Timeout, y el buffer moría en pantalla.
+Fix deployado (hot-swap del proxy SIN tocar `kubo-phone`; `ensure_proxy` lo resucita en ~8 s, la TV
+ni se entera — probado: 844→880 a ritmo perfecto a través del swap):
+- **`castproxy.py` v4**: ventana de **prefetch de 10 segmentos** (~60 s de aire, presupuesto 120 MB,
+  llaves AES adelantadas) — la TV lee de RAM aunque el CDN se congele un minuto; `_fetch_retry` con
+  escalera de timeouts (12/25/45 s + backoff) para que un Timeout **nunca** llegue como 502 al
+  receiver; segmentos `.ts` servidos completos desde memoria; `BrokenPipeError` silenciado.
+- **revive v3**: IDLE con `CANCELLED/INTERRUPTED/ERROR` revive (v2 solo veía ERROR), adopta la sesión
+  del receiver (no se queda ciego tras reintentos del sintonizador), respeta stop/pausa humanos
+  (`user_stop_at`/`user_pause_at`), **sobrevive restarts** vía `profiles/<pid>/last_play.json` (ventana
+  6 h), reintenta **infinito** con cooldown 5 min mientras la fuente esté caída, y cada decisión sale
+  en journal como `[revive]`.
+Medición post-fix: 3 min de observación = **0** 502 a la TV, 6 hicsups absorbidos en silencio, 1 sola
+muerte profunda (conexión colgada >90 s) recuperada sola. Ojo: al swap del proxy se pierden los planes
+en memoria → el read-ahead se rearma solo en el próximo LOAD/episodio.
+Si un día queda «pantalla de casting» otra vez: `journalctl -u kubo-phone | grep revive` dice quién
+mató el stream en 2 segundos.
+
+## ⭐ ÚLTIMO (18/dic) —/2026: «la peli se seguía parando» (commit `88325aa`, desplegado en Debian)
 
 **Causa raíz:** `app.py` usaba `socket` en `_lan_ip()` a nivel de módulo pero el `import socket`
 estaba solo dentro de `ensure_proxy()` → `NameError` silencioso atrapado por el `except` →
