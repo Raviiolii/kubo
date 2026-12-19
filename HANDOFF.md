@@ -17,21 +17,28 @@ Repasado DESPUÉS de los fixes de lm.py (`1f3ef2a`, ya no sustituye episodios).
   perro de Debian re-vivía el último play válido (E2, que además sembré yo a las 16:44).
 
 **Hecho:**
-1. Matados los zombis del laptop (`app.py :8898` pid 594173 + castproxy viejo 594181).
-   Nada los resucita: unidades `kubo-*` en `disabled`, sin autostart, sin cron.
+1. Matados los zombis del laptop (`app.py :8898` + castproxy viejo `:8766`)… y VOLVÍAN:
+   el cron `*/5 * * * * ~/bin/start-laptop-stack.sh` relanzaba el kubo viejo cada 5 min
+   (por eso Isaac reportó el mismo bug otra vez: «iba en el 5 y cayó al 4» — su tap
+   chocaba contra el zombie resucitado, cero POST en Debian). **ARREGLADO**: el script ya
+   NO corre código Kubo en el laptop; ahora levanta `~/bin/kubo-tunnel.py` (relay TCP tonto
+   `100.76.62.100:8898 → 192.168.68.201:8888`). El acceso directo del móvil (ts.net/8898)
+   sobrevive y habla 100 % con Debian — única fuente de verdad, un solo perro guardián.
+   Verificado: `curl http://100.76.62.100:8898/api/health` responde el perfil de Debian.
 2. `stop` del receptor + `POST /api/play` S29E4 desde Debian → **T29E4 · Guinea Pig on a
    Stick · `missing:false` · avanzando en tiempo real (93→148 s)**. `last_play.json` dice
    `"episode": 4` y los logs `[revive] intento 1 (S29E4 ...)` (`169e004`) confirman que el
    perro quedó prendado al 4, no al 2.
-3. Nota de producto: S29E4/E5 **no tienen doblaje latino en embed69** (solo bloque SUB) →
-   van en inglés + subtítulo español automático, con `audio_note` honesto en el UI.
+3. Nota de producto: S29E4 **no tiene doblaje latino** (solo bloque SUB en embed69) →
+   va en inglés + subtítulo español automático, con `audio_note` honesto. E5 al resolver
+   vivo SÍ trajo LAT (`audio_lang=es`, playing 17:44) — la disponibilidad de doblaje se
+   comprueba al resolver, no se asume.
 
 **PENDIENTE (decisión de Isaac):**
-- ⚠️ **El móvil sigue con el acceso directo al laptop (enlace ts.net → zombie MATADO, ya no
-  responde).** Re-anclar el PWA/marca-pages del móvil a **http://192.168.68.201:8888**
-  (misma red). Para ver desde fuera de casa: Tailscale en Debian B y acceso nuevo — NUNCA
-  reanimar el kubo del laptop: suspende (corta vídeos) y dos servidores peleando por el mismo
-  Chromecast es exactamente la causa de esta rata.
+- ✅~~re-anclar el móvil~~ YA NO HACE FALTA: el enlace viejo del tailnet ahora es túnel
+  hacia Debian. Si Isaac usa el PWA «instalado», basta con que recargue la página.
+- ⚠️ El laptop suspende → con él cae EL TÚNEL (no el video: ese va TV↔Debian directo).
+  Para acceso desde fuera sin depender del laptop: Tailscale en Debian B y acceso nuevo.
 - `lat.py`: los bloques SUB se usan como fallback y `play_source` los etiqueta
   `audio_lang="es"` — eso es mentira (el audio es inglés + subs). Lo honesto sería exigir
   `lang=="LAT"` y si no, decir «sin doblaje». Pendiente de decidir/corregir.
