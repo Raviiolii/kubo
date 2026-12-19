@@ -740,7 +740,13 @@ def capture_watch(force: bool = False, status=None) -> dict | None:
         expected = last.get("session_id")
         actual = getattr(status, "media_session_id", None)
         if expected and actual and int(expected) != int(actual):
-            return None
+            # el receptor re-armanó su sesión (retry del receiver, play desde otro
+            # sitio): NO cegar la captura — adoptar la sesión viva como canónica.
+            with PLAY_LOCK:
+                if LAST_PLAY.get("id") == watch_id:
+                    LAST_PLAY["session_id"] = int(actual)
+            print(f"[revive] sesión adoptada {expected}->{actual} (captura)",
+                  flush=True)
         state = str(status.player_state or "").upper()
         position = float(status.adjusted_current_time or status.current_time or 0)
         duration = float(status.duration or 0)
@@ -821,7 +827,12 @@ def revive_worker() -> None:
                 sid = getattr(st, "media_session_id", None)
                 expected = last.get("session_id")
                 if sid and expected and int(sid) != int(expected):
-                    continue  # ya mandaron otra cosa a la tele
+                    # sesión nueva en la tele (retry del receiver / play manual):
+                    # adoptar, no desarmar el perro (ceguera v2 que dejó al user solo)
+                    with PLAY_LOCK:
+                        if LAST_PLAY.get("id") == watch_id:
+                            LAST_PLAY["session_id"] = int(sid)
+                    print(f"[revive] sesión adoptada {expected}->{sid}", flush=True)
                 state = str(st.player_state or "").upper()
                 reason = str(st.idle_reason or "").upper()
                 pos = float(st.current_time or 0)  # CRUDO: no extrapola
@@ -831,6 +842,9 @@ def revive_worker() -> None:
                 prev_state = ""
                 continue
             user_pause = time.time() - float(last.get("user_pause_at") or 0) < 120
+            user_stop = float(last.get("user_stop_at") or 0) > float(last.get("started_at") or 0)
+            if user_stop:
+                continue  # el user paró de verdad: quieto hasta el próximo play
             if state == "PAUSED":
                 if user_pause:
                     stall_pos, stall_at = 0.0, 0.0
@@ -838,8 +852,13 @@ def revive_worker() -> None:
                     continue
                 # PAUSED tras BUFFERING sin orden de la app = se murió el buffer
                 broken = prev_state == "BUFFERING"
+            elif state == "IDLE":
+                # cualquier IDLE que no sea FINISHED = sesión muerta (v2 solo veía
+                # ERROR; los CANCELLED/INTERRUPTED del receiver mataban la peli sin
+                # que el perro se enterara — el «me saca y la pongo a mano» real)
+                broken = reason != "FINISHED"
             else:
-                broken = state == "IDLE" and reason == "ERROR"
+                broken = False
             if state in ("PLAYING", "BUFFERING") and dur > 0:
                 if pos > stall_pos + 2 or pos < stall_pos - 3:
                     # avanzó (o seek/vuelta atrás deliberado): reloj a cero
@@ -848,6 +867,10 @@ def revive_worker() -> None:
                     stall_pos, stall_at = pos, time.time()
                 elif time.time() - stall_at > 60:
                     broken = True  # 60 s sin avanzar: buffer o mando muertos
+            if state in ("PLAYING", "BUFFERING", "IDLE", "PAUSED"):
+                if state != prev_state:
+                    print(f"[revive] estado {prev_state or '?'}->{state} "
+                          f"pos={pos:.0f}/{dur:.0f} reason={reason or '-'}", flush=True)
             if state in ("PLAYING", "BUFFERING", "IDLE", "PAUSED"):
                 prev_state = state
             if not broken:
@@ -861,7 +884,12 @@ def revive_worker() -> None:
                      "audio", "subs", "poster", "year")}
             body["resume"] = True
             body["next_episode"] = None
-            if start_play(body).get("ok"):
+            res = start_play(body)
+            print(f"[revive] intento {tries} ({'stall' if state in ('PLAYING','BUFFERING') else 'idle-error'}"
+                  f" pos={pos:.0f}): {res.get('ok')} {res.get('msg') or res.get('error') or ''}",
+                  flush=True)
+            if res.get("ok"):
+                tries = 0
                 stall_pos, stall_at = 0.0, 0.0
                 prev_state = ""
         except Exception:  # noqa: BLE001 - este hilo jamás se cae
@@ -1138,6 +1166,8 @@ def cast_control(action: str, value: float) -> tuple[bool, str]:
             LAST_PLAY["user_pause_at"] = time.time()
     elif action == "stop":
         mc.stop()
+        with PLAY_LOCK:
+            LAST_PLAY["user_stop_at"] = time.time()
     elif action == "toggle":
         if mc.status.player_state == "PLAYING":
             mc.pause()
@@ -1255,7 +1285,7 @@ def ensure_proxy() -> None:
         s.settimeout(1)
         if s.connect_ex((host, port)) == 0:
             return
-    kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    kwargs = {"stdout": subprocess.DEVNULL, "stderr": None}
     global _PROXY_SPAWN_AT
     if time.time() - _PROXY_SPAWN_AT < 15:
         return
@@ -2511,12 +2541,21 @@ def start_play(body: dict) -> dict:
                 "position": start_at,
                 "captured_at": 0,
                 "started_at": time.time(),
+                "user_stop_at": 0,   # play nuevo = borrón y cuenta nueva
+                "user_pause_at": 0,
                 "playing_audio": res.get("audio_lang") or "en",
                 "audio_src": res.get("audio_src") or "",
                 "next_episode": next_hint if kind == "show" else None,
                 "next_checked_at": time.time() if next_hint else 0,
             }
         )
+    try:  # perro guardián sobrevive a restarts del servicio (en profiles/,
+        # que el servicio sí puede escribir)
+        lp = PROFILES.state_path(profile_id or active_profile_id(), "last_play.json")
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        lp.write_text(json.dumps(dict(LAST_PLAY), ensure_ascii=False))
+    except Exception:  # noqa: BLE001
+        pass
     history.begin(watch_ctx, start_at)
     if kind == "show" and not next_hint:
         queue_next_episode({**watch_ctx, "id": watch_id})
@@ -3438,6 +3477,17 @@ def main(argv: list[str]) -> int:
     ThreadingHTTPServer.allow_reuse_address = True
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     srv.daemon_threads = True
+    try:  # si el servicio se reinició a mitad de algo, el perro retoma (<=6 h)
+        cands = sorted(PROFILES.directory.glob("*/last_play.json"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+        for cand in cands[:1]:
+            saved = json.loads(cand.read_text())
+            if time.time() - float(saved.get("started_at") or 0) < 6 * 3600:
+                with PLAY_LOCK:
+                    LAST_PLAY.update(saved)
+                break
+    except Exception:  # noqa: BLE001
+        pass
     threading.Thread(target=watch_worker, name="kubo-watch-progress", daemon=True).start()
     threading.Thread(target=revive_worker, name="kubo-revive", daemon=True).start()
     print(f"kubo-phone on http://{a.bind}:{a.port}", flush=True)
