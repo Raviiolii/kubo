@@ -752,6 +752,10 @@ def capture_watch(force: bool = False, status=None) -> dict | None:
         duration = float(status.duration or 0)
         if state == "IDLE":
             if str(status.idle_reason or "").upper() == "FINISHED":
+                with PLAY_LOCK:
+                    if LAST_PLAY.get("id") == watch_id:
+                        # terminó solo: el perro no debe revivir esto desde cero
+                        LAST_PLAY["user_stop_at"] = time.time()
                 return history.progress(watch_id, position, duration, "FINISHED")
             return None
         if state not in ("PLAYING", "PAUSED", "BUFFERING") or position < 0:
@@ -885,7 +889,8 @@ def revive_worker() -> None:
             body["resume"] = True
             body["next_episode"] = None
             res = start_play(body)
-            print(f"[revive] intento {tries} ({'stall' if state in ('PLAYING','BUFFERING') else 'idle-error'}"
+            print(f"[revive] intento {tries} (S{body.get('season')}E{body.get('episode')} "
+                  f"{'stall' if state in ('PLAYING','BUFFERING') else 'idle-error'}"
                   f" pos={pos:.0f}): {res.get('ok')} {res.get('msg') or res.get('error') or ''}",
                   flush=True)
             if res.get("ok"):
@@ -1106,8 +1111,12 @@ def following_episode(ctx: dict) -> dict | None:
             pos = episodes.index(episode)
             if pos + 1 < len(episodes):
                 return {"season": season, "episode": episodes[pos + 1]}
-        elif episodes:
-            return {"season": season, "episode": episodes[0]}
+        else:
+            mayores = [x for x in episodes if x > episode]
+            if mayores:
+                return {"season": season, "episode": min(mayores)}
+            # no está en esta temporada: NO saltar al E1 — probar la siguiente
+            continue
     later = [int(row.get("season") or 0) for row in seasons if int(row.get("season") or 0) > season]
     if later:
         next_season = min(later)

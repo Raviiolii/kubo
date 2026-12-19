@@ -213,7 +213,7 @@ def _storage(html: str, var: str) -> dict:
     i = html.find(var)
     if i < 0:
         return {}
-    blob = html[i : i + 200_000]
+    blob = html[i : i + 900_000]
     out: dict = {}
     for field, rx in (
         ("id_movie", r"id_movie:\s*(\d+)"),
@@ -310,13 +310,25 @@ def stream(slug: str, kind: str = "movie", season: int = 1, episode: int = 1) ->
             ref=BASE + play_url,
         )
     else:
-        eps = _episodes(st.get("_blob") or "")
-        want = [e for e in eps if e["season"] == int(season) and e["episode"] == int(episode)]
+        want: list[dict] = []
+        for attempt in (1, 2):
+            eps = _episodes(st.get("_blob") or "")
+            want = [e for e in eps if e["season"] == int(season) and e["episode"] == int(episode)]
+            if want:
+                break
+            if attempt == 1:
+                # La videoteca a veces devuelve la lista truncada (rate-limit):
+                # se reintenta UNA vez. Jamás sustituir por otro capítulo —
+                # ese eps[:1] silencioso era el «iba en el 4 y me cambió al 2».
+                try:
+                    page = _get(BASE + play_url, ref=view)
+                    st = _storage(page, "show_storage") or st
+                except Exception:  # noqa: BLE001
+                    break
         missing = not want
         if not want:
-            want = eps[:1]
-        if not want:
-            raise RuntimeError("sin episodios")
+            raise RuntimeError(
+                f"T{season}E{episode} no aparece ahora en la lista — reintenta en un rato")
         ep_title = (want[0].get("title") or "").replace("\\'", "'")
         real_ep = want[0]["episode"]
         acc = _json(

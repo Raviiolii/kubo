@@ -163,7 +163,7 @@ class ProfileStore:
             return [self.public(p) for p in self._read()["profiles"]]
 
     def state_path(self, profile_id: str, name: str) -> Path:
-        if name not in ("state.json", "watch.json"):
+        if name not in ("state.json", "watch.json", "last_play.json"):
             raise ValueError("unknown profile state")
         return self.directory / profile_id / name
 
