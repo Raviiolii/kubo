@@ -33,6 +33,12 @@ Repasado DESPUÉS de los fixes de lm.py (`1f3ef2a`, ya no sustituye episodios).
    va en inglés + subtítulo español automático, con `audio_note` honesto. E5 al resolver
    vivo SÍ trajo LAT (`audio_lang=es`, playing 17:44) — la disponibilidad de doblaje se
    comprueba al resolver, no se asume.
+4. «Apago los subtítulos y vuelven» (`2257dd8`): `/api/track` y `/api/voice` cambiaban el
+   receptor pero NO `LAST_PLAY`, y el perro revivía con el cuerpo del tap original
+   (audio=es/subs=es) → cada stall re-encendía doblaje y subs. Ahora ambas rutas escriben
+   la elección viva en `LAST_PLAY` + disco (`persist_last_play`) y el front sincroniza
+   `SEL_AUDIO/SEL_SUBS`. Isaac pidió E5 en inglés SIN subtítulos: fijado y verificado
+   (`pinned: audio=orig subs=off ep=5`).
 
 **PENDIENTE (decisión de Isaac):**
 - ✅~~re-anclar el móvil~~ YA NO HACE FALTA: el enlace viejo del tailnet ahora es túnel
