@@ -803,6 +803,8 @@ def revive_worker() -> None:
     last_try_at = 0.0
     stall_pos, stall_at = 0.0, 0.0
     prev_state = ""
+    stuck = 0
+    read_fail = 0
     while True:
         time.sleep(8)
         try:
@@ -817,6 +819,7 @@ def revive_worker() -> None:
             if watch_id != cur_id:  # título nuevo: ficha limpia
                 cur_id, tries = watch_id, 0
                 stall_pos, stall_at, last_try_at = 0.0, 0.0, 0.0
+                stuck = 0
             if time.time() - float(last.get("started_at") or 0) < 45:
                 continue  # todavía lo está cargando el receptor
             if tries >= REVIVE_LIMIT and time.time() - last_try_at < REVIVE_COOLDOWN:
@@ -841,10 +844,18 @@ def revive_worker() -> None:
                 reason = str(st.idle_reason or "").upper()
                 pos = float(st.current_time or 0)  # CRUDO: no extrapola
                 dur = float(st.duration or 0)
-            except Exception:  # noqa: BLE001 - socket podrido: tirar y reconectar
+                read_fail = 0
+            except Exception as exc:  # noqa: BLE001 - mando podrido: tirar y reconectar
+                read_fail += 1
                 cast_drop()
                 prev_state = ""
-                continue
+                if read_fail < 4:
+                    continue
+                # 4 lecturas seguidas caídas: el mando está muerto, hay que
+                # re-LOAD sí o sí (antes esto era silencio eterno — ceguera v2)
+                print(f"[revive] {read_fail} lecturas caídas ({type(exc).__name__}) — forzado", flush=True)
+                state, reason, pos, dur = "READFAIL", "", 0.0, 0.0
+                broken = True
             user_pause = time.time() - float(last.get("user_pause_at") or 0) < 120
             user_stop = float(last.get("user_stop_at") or 0) > float(last.get("started_at") or 0)
             if user_stop:
@@ -861,8 +872,16 @@ def revive_worker() -> None:
                 # ERROR; los CANCELLED/INTERRUPTED del receiver mataban la peli sin
                 # que el perro se enterara — el «me saca y la pongo a mano» real)
                 broken = reason != "FINISHED"
-            else:
+            elif state != "READFAIL":
                 broken = False
+            # receptor colgado sin duración (UNKNOWN, o BUFFERING con dur=0):
+            # invisible al control de stalls — si dura 5 ticks, sesión podrida
+            if state in ("UNKNOWN", "BUFFERING") and dur <= 0 and reason != "FINISHED":
+                stuck += 1
+                if stuck >= 5:
+                    broken = True
+            else:
+                stuck = 0
             if state in ("PLAYING", "BUFFERING") and dur > 0:
                 if pos > stall_pos + 2 or pos < stall_pos - 3:
                     # avanzó (o seek/vuelta atrás deliberado): reloj a cero
@@ -871,11 +890,11 @@ def revive_worker() -> None:
                     stall_pos, stall_at = pos, time.time()
                 elif time.time() - stall_at > 60:
                     broken = True  # 60 s sin avanzar: buffer o mando muertos
-            if state in ("PLAYING", "BUFFERING", "IDLE", "PAUSED"):
+            if state in ("PLAYING", "BUFFERING", "IDLE", "PAUSED", "UNKNOWN", "READFAIL"):
                 if state != prev_state:
                     print(f"[revive] estado {prev_state or '?'}->{state} "
                           f"pos={pos:.0f}/{dur:.0f} reason={reason or '-'}", flush=True)
-            if state in ("PLAYING", "BUFFERING", "IDLE", "PAUSED"):
+            if state != "READFAIL":
                 prev_state = state
             if not broken:
                 continue
