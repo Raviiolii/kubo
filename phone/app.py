@@ -2380,11 +2380,13 @@ async function pintaTV(){
 async function setVoice(lang){
   toast('buscando la voz…');
   const r=await api('/api/voice',{lang});
+  if(r.ok)SEL_AUDIO=(r.audio_lang==='es'?'es':'orig');
   toast(r.ok?(r.audio_lang==='es'?'voz en español':'voz original'):(r.error||r.msg||'no hay doblaje para este título'));
   setTimeout(pintaTV,1200);
 }
 async function setTrack(kind,id){
   const r=await api('/api/track',{kind,id});
+  if(r.ok&&kind==='text'){const t=((r.now||{}).text||[]).find(x=>x.id===id);SEL_SUBS=id?((t&&(t.lang||'').toLowerCase().startsWith('en'))?'en':'es'):'off';}
   toast(r.ok?(kind==='text'?(id?'subtítulos puestos':'subtítulos apagados'):'audio cambiado'):(r.msg||r.error||'no jaló'));
   setTimeout(pintaTV,700);
 }
@@ -2465,6 +2467,20 @@ def kodi_current_file() -> str | None:
 
 def media_url(host: str, path: str) -> str:
     return f"http://{host}/media?p={urllib.parse.quote(path, safe='')}"
+
+
+def persist_last_play() -> None:
+    """LAST_PLAY a disco: el perro sobrevive restarts Y las choices vivos
+    de voz/subtítulos se conservan aunque el servicio caiga."""
+    try:
+        with PLAY_LOCK:
+            pid = str(LAST_PLAY.get("profile_id") or active_profile_id())
+            snap = dict(LAST_PLAY)
+        lp = PROFILES.state_path(pid, "last_play.json")
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        lp.write_text(json.dumps(snap, ensure_ascii=False))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def start_play(body: dict) -> dict:
@@ -2579,9 +2595,7 @@ def start_play(body: dict) -> dict:
         )
     try:  # perro guardián sobrevive a restarts del servicio (en profiles/,
         # que el servicio sí puede escribir)
-        lp = PROFILES.state_path(profile_id or active_profile_id(), "last_play.json")
-        lp.parent.mkdir(parents=True, exist_ok=True)
-        lp.write_text(json.dumps(dict(LAST_PLAY), ensure_ascii=False))
+        persist_last_play()
     except Exception:  # noqa: BLE001
         pass
     history.begin(watch_ctx, start_at)
@@ -3351,9 +3365,12 @@ class Handler(BaseHTTPRequestHandler):
                 with PLAY_LOCK:
                     LAST_PLAY["playing_audio"] = res.get("audio_lang") or "en"
                     LAST_PLAY["audio_src"] = res.get("audio_src") or ""
+                    LAST_PLAY["audio"] = "es" if want == "es" else "orig"  # el revive
+                    # del perro debe respetar la voz elegida, no la del tap original
                     LAST_PLAY["session_id"] = session_id
                     LAST_PLAY["position"] = voice_at
                     LAST_PLAY["captured_at"] = 0
+                persist_last_play()
             self._json({"ok": ok, "msg": msg, "audio_lang": res.get("audio_lang"),
                         "src": res.get("audio_src"), "note": res.get("audio_note") or ""})
             return
@@ -3364,7 +3381,17 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 tid = 0
             ok, msg = cast_track(kind, tid)
-            self._json({"ok": ok, "msg": msg, "now": now_state() if ok else None})
+            ns = now_state() if ok else None
+            if ok and kind == "text":
+                # apagar/subtítulos al vuelo: grabarlo en LAST_PLAY o el próximo
+                # revive del perro los vuelve a encender (el «los apagué y volvieron»)
+                lang = next((x.get("lang", "") for x in (ns or {}).get("text") or []
+                             if x.get("id") == tid), "") if tid else ""
+                with PLAY_LOCK:
+                    LAST_PLAY["subs"] = "off" if not tid else (
+                        "en" if str(lang).startswith("en") else "es")
+                persist_last_play()
+            self._json({"ok": ok, "msg": msg, "now": ns})
             return
         if path == "/api/roku/key":
             self._json({"ok": roku(f"/keypress/{body.get('key', 'Home')}")})
