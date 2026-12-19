@@ -2,6 +2,47 @@
 
 > Lee esto primero. Todo lo demás son detalles.
 
+## ⭐ ÚLTIMO — 19/dic tarde: «lo pongo en el 4 y me cambia al 2» = el móvil hablaba con un ZOMBI (laptop, código del 17-dic)
+
+**Síntoma que dio Isaac:** pulsa Ver en South Park T29E4 → la tele acaba en E2, en español.
+Repasado DESPUÉS de los fixes de lm.py (`1f3ef2a`, ya no sustituye episodios).
+
+**Causa real (probada con logs, no deducida):**
+- El `journalctl -u kubo-phone` de Debian **no tenía ni un POST /api/play** desde las 15:22.
+- El log del laptop `/tmp/opencode/logs/kubo.log` sí: 29 POSTs de **100.116.116.58** (el
+  móvil por Tailscale) → el acceso directo del móvil seguía apuntando al **kubo del laptop**
+  (`:8898`, proceso vivo del 17-dic) con código **viejo**, que aún tiene el bug
+  `want = eps[:1]`: página truncada → pone el primer capítulo que parsea (E2). Su CAST_IP
+  apuntaba a 192.168.68.104 (muerto), así que el tap no hacía nada en la tele mientras el
+  perro de Debian re-vivía el último play válido (E2, que además sembré yo a las 16:44).
+
+**Hecho:**
+1. Matados los zombis del laptop (`app.py :8898` pid 594173 + castproxy viejo 594181).
+   Nada los resucita: unidades `kubo-*` en `disabled`, sin autostart, sin cron.
+2. `stop` del receptor + `POST /api/play` S29E4 desde Debian → **T29E4 · Guinea Pig on a
+   Stick · `missing:false` · avanzando en tiempo real (93→148 s)**. `last_play.json` dice
+   `"episode": 4` y los logs `[revive] intento 1 (S29E4 ...)` (`169e004`) confirman que el
+   perro quedó prendado al 4, no al 2.
+3. Nota de producto: S29E4/E5 **no tienen doblaje latino en embed69** (solo bloque SUB) →
+   van en inglés + subtítulo español automático, con `audio_note` honesto en el UI.
+
+**PENDIENTE (decisión de Isaac):**
+- ⚠️ **El móvil sigue con el acceso directo al laptop (enlace ts.net → zombie MATADO, ya no
+  responde).** Re-anclar el PWA/marca-pages del móvil a **http://192.168.68.201:8888**
+  (misma red). Para ver desde fuera de casa: Tailscale en Debian B y acceso nuevo — NUNCA
+  reanimar el kubo del laptop: suspende (corta vídeos) y dos servidores peleando por el mismo
+  Chromecast es exactamente la causa de esta rata.
+- `lat.py`: los bloques SUB se usan como fallback y `play_source` los etiqueta
+  `audio_lang="es"` — eso es mentira (el audio es inglés + subs). Lo honesto sería exigir
+  `lang=="LAT"` y si no, decir «sin doblaje». Pendiente de decidir/corregir.
+
+**Diagnóstico para la próxima vez (30 s):**
+```
+ssh debian-b journalctl -u kubo-phone --since -30min | grep -E "POST /api/play|\[revive\] intento"
+```
+Si NO hay POST pero la tele se mueve = otro servidor (u otro perro) manda. Buscar procesos:
+`pgrep -af "python3 app.py"` en laptop y Debian, y puertos 8888/8898/8766.
+
 ## ⭐ ÚLTIMO — 19/dic/2026: «se corta y sale la pantalla de casting» → castproxy v4 read-ahead (`02e582b` en `~/agent-workspace`) + revive v3 (`3390a43`)
 El log `[revive]` (nuevo, en journal de Debian) atrapó la verdad con Rick y Morty: **stalls cada
 2–3 min** (`stall pos=176/248/424…`) con `502 upstream: The read operation timed out` desde
