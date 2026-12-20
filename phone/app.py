@@ -816,12 +816,17 @@ def _advance_next() -> None:
     Isaac 19-dic: «que nunca pare»). Nunca fuerza: si el siguiente no está en la
     fuente o la tele está apagada, se queda tranquilo (mejor parado que cambiar de
     capítulo a traición — el bug que nos trajo aquí)."""
-    time.sleep(2.0)  # deja que el FINISHED se escriba y la sesión muera
-    with PLAY_LOCK:
-        last = dict(LAST_PLAY)
-    if not (last.get("user_stop_at") or 0) > (last.get("started_at") or 0):
-        return  # no fue FINISHED (stop manual): no avanzar
-    if not _tv_awake():
+    for _ in range(15):  # hasta 3 min: deja que el FINISHED se escriba, la
+        time.sleep(12)   # sesión muera y el Wi-Fi del dongle se asiente
+        with PLAY_LOCK:
+            last = dict(LAST_PLAY)
+        if (last.get("user_stop_at") or 0) <= (last.get("started_at") or 0):
+            return  # alguien dio stop/play nuevo: esto ya no vale
+        if last.get("session_id"):
+            return  # hay sesión viva otra vez (revive u otro play): no atropellar
+        if _tv_awake():
+            break
+    else:
         print("[next] tele apagada: no encadeno", flush=True)
         return
     nxt = last.get("next_episode") or {}
@@ -1001,8 +1006,10 @@ def guess_type(url: str) -> str:
     return "video/mp4"
 
 
-def proxied(url: str, referer: str = "", ua: str = "") -> str:
-    """Mete cualquier enlace por el proxy: HLS reescrito, AES descifrado, CORS."""
+def proxied(url: str, referer: str = "", ua: str = "", fkey: str = "") -> str:
+    """Mete cualquier enlace por el proxy: HLS reescrito, AES descifrado, CORS.
+    fkey => playlist CONGELADO (v5.3): mismo k = mismo m3u8 siempre, el receiver
+    no re-ancla el buffer al re-listar (era la causa nº1 de micro-cortes)."""
     if url.startswith(PROXY):
         return url
     q = "u=" + urllib.parse.quote(url, safe="")
@@ -1011,6 +1018,8 @@ def proxied(url: str, referer: str = "", ua: str = "") -> str:
     if ua:
         q += "&ua=" + urllib.parse.quote(ua, safe="")
     if _looks_hls(url):
+        if fkey:
+            return f"{PROXY}/v/{fkey}/x.m3u8?{q}"
         return f"{PROXY}/h/x.m3u8?{q}"
     ext = url.split("?")[0].rsplit(".", 1)[-1].lower()
     ext = ext if ext.isalnum() and len(ext) <= 4 else "bin"
@@ -2585,7 +2594,10 @@ def start_play(body: dict) -> dict:
         res = play_source(imdb, en, kind, season, episode, body.get("audio") or "es")
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)[:120]}
-    purl = proxied(res["play_url"], res.get("referer") or "")
+    fkey = re.sub(r"[^A-Za-z0-9_-]", "",
+                  f"{imdb}-{season if kind == 'show' else 0}"
+                  f"{'E' + str(res.get('real_episode') or episode) if kind == 'show' else ''}")[:24]
+    purl = proxied(res["play_url"], res.get("referer") or "", fkey=fkey)
     ctype = guess_type(res["play_url"])
     # Playlists sin extensión (lookmovie) llegan como video/mp4 si se adivina por
     # el nombre: el receptor las rechaza en silencio. Se pregunta al proxy.
@@ -2595,7 +2607,7 @@ def start_play(body: dict) -> dict:
             q = "u=" + urllib.parse.quote(res["play_url"], safe="")
             if res.get("referer"):
                 q += "&r=" + urllib.parse.quote(res["referer"], safe="")
-            purl = f"{PROXY}/h/x.m3u8?{q}"
+            purl = f"{PROXY}/v/{fkey}/x.m3u8?{q}"
     real_ep = res.get("real_episode") or episode
     ep_title = res.get("ep_title") or ""
     tracks: list[dict] = []
@@ -2770,9 +2782,13 @@ def start_phone_play(body: dict) -> dict:
         next_hint = None
     if kind == "show" and not next_hint:
         next_hint = following_episode(watch_ctx)
+    fkey = re.sub(r"[^A-Za-z0-9_-]", "",
+                  f"{imdb}-{season if kind == 'show' else 0}"
+                  f"{'E' + str(real_ep) if kind == 'show' else ''}")[:24]
     return {
         "ok": True,
-        "url": phone_media_url(proxied(play_url, str(res.get("referer") or ""))),
+        "url": phone_media_url(proxied(play_url, str(res.get("referer") or ""),
+                                       fkey=fkey)),
         "hls": "m3u8" in urllib.parse.urlsplit(play_url).path.lower(),
         "start_at": start_at,
         "resumed": bool(start_at),
