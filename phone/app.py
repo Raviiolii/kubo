@@ -756,6 +756,7 @@ def capture_watch(force: bool = False, status=None) -> dict | None:
                     if LAST_PLAY.get("id") == watch_id:
                         # terminó solo: el perro no debe revivir esto desde cero
                         LAST_PLAY["user_stop_at"] = time.time()
+                persist_last_play()
                 return history.progress(watch_id, position, duration, "FINISHED")
             return None
         if state not in ("PLAYING", "PAUSED", "BUFFERING") or position < 0:
@@ -1182,20 +1183,32 @@ def chromecast_input() -> str:
 
 
 def cast_control(action: str, value: float) -> tuple[bool, str]:
+    """El STOP/pause se anota SIEMPRE (aunque el mando esté podrido): si no, el
+    perro revive un capítulo que el user acaba de apagar (bucle deBUFFER 19-dic)."""
+    if action == "pause":
+        with PLAY_LOCK:
+            LAST_PLAY["user_pause_at"] = time.time()
+        persist_last_play()
+    elif action == "stop":
+        with PLAY_LOCK:
+            LAST_PLAY["user_stop_at"] = time.time()
+        persist_last_play()
     cast = cast_device()
     if cast is None:
-        return False, "chromecast offline"
+        return action in ("stop", "pause"), "chromecast offline (marcado)"
     mc = cast.media_controller
     if action == "play":
         mc.play()
     elif action == "pause":
-        mc.pause()
-        with PLAY_LOCK:
-            LAST_PLAY["user_pause_at"] = time.time()
+        try:
+            mc.pause()
+        except Exception:  # noqa: BLE001
+            pass
     elif action == "stop":
-        mc.stop()
-        with PLAY_LOCK:
-            LAST_PLAY["user_stop_at"] = time.time()
+        try:
+            mc.stop()
+        except Exception:  # noqa: BLE001
+            pass
     elif action == "toggle":
         if mc.status.player_state == "PLAYING":
             mc.pause()
