@@ -756,8 +756,16 @@ def capture_watch(force: bool = False, status=None) -> dict | None:
                     if LAST_PLAY.get("id") == watch_id:
                         # terminó solo: el perro no debe revivir esto desde cero
                         LAST_PLAY["user_stop_at"] = time.time()
+                        nxt = dict(LAST_PLAY.get("next_episode") or {})
+                        autoplay = LAST_PLAY.get("kind") == "show" and bool(nxt)
                 persist_last_play()
-                return history.progress(watch_id, position, duration, "FINISHED")
+                result = history.progress(watch_id, position, duration, "FINISHED")
+                if autoplay:
+                    # «que nunca pare»: capítulo siguiente SOLO si la tele está
+                    # despierta (no encender teles apagadas ni pelear con el user)
+                    threading.Thread(target=_advance_next, name="kubo-autonext",
+                                     daemon=True).start()
+                return result
             return None
         if state not in ("PLAYING", "PAUSED", "BUFFERING") or position < 0:
             return None
@@ -787,6 +795,48 @@ def watch_worker() -> None:
 REVIVE_LIMIT = 3      # intentos seguidos fallidos antes de enfriar
 REVIVE_COOLDOWN = 300  # enfriado: reintenta cada 5 min — un título jamás muere del todo
 _PROXY_SPAWN_AT = 0.0  # enfriamiento: revive_worker llama a ensure_proxy cada 8 s
+
+
+def _tv_awake() -> bool:
+    """El dongle responde eureka con standby=False solo ve una pantalla encendida."""
+    ip = cast_ip()
+    if not ip:
+        return False
+    try:
+        with urllib.request.urlopen(
+                f"http://{ip}:8008/setup/eureka_info?options=detail", timeout=4) as r:
+            d = json.loads(r.read(16384).decode("utf-8", "replace"))
+        return not bool(d.get("standby", True))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _advance_next() -> None:
+    """Acabó un capítulo: encadenar el siguiente sin pedir permiso (pedido de
+    Isaac 19-dic: «que nunca pare»). Nunca fuerza: si el siguiente no está en la
+    fuente o la tele está apagada, se queda tranquilo (mejor parado que cambiar de
+    capítulo a traición — el bug que nos trajo aquí)."""
+    time.sleep(2.0)  # deja que el FINISHED se escriba y la sesión muera
+    with PLAY_LOCK:
+        last = dict(LAST_PLAY)
+    if not (last.get("user_stop_at") or 0) > (last.get("started_at") or 0):
+        return  # no fue FINISHED (stop manual): no avanzar
+    if not _tv_awake():
+        print("[next] tele apagada: no encadeno", flush=True)
+        return
+    nxt = last.get("next_episode") or {}
+    if not nxt.get("season"):
+        nxt = following_episode(last) or {}
+    if not nxt.get("season"):
+        print("[next] no encuentro el capítulo siguiente: se queda parado", flush=True)
+        return
+    body = {k: last.get(k) for k in
+            ("imdb", "en", "title", "kind", "poster", "year", "audio", "subs")}
+    body.update({"season": int(nxt["season"]), "episode": int(nxt["episode"]),
+                 "resume": False, "next_episode": None})
+    res = start_play(body)
+    print(f"[next] S{nxt['season']}E{nxt['episode']}: {res.get('ok')} "
+          f"{res.get('msg') or res.get('error') or ''}", flush=True)
 
 
 def revive_worker() -> None:
@@ -907,6 +957,8 @@ def revive_worker() -> None:
                     ("imdb", "en", "title", "kind", "season", "episode",
                      "audio", "subs", "poster", "year")}
             body["resume"] = True
+            if pos > 60:
+                body["force_at"] = int(pos)  # el store puede mentir (completed/0)
             body["next_episode"] = None
             res = start_play(body)
             print(f"[revive] intento {tries} (S{body.get('season')}E{body.get('episode')} "
@@ -1051,6 +1103,14 @@ ORIGINAL_AUDIO = {"tt4508902": "ja"}
 # T1 y T3 van en japonés; su T2 sí es doblaje en inglés. Cuando Kubo detecta
 # este caso avisa en vez de vender el stream como «Inglés».
 LM_NOT_ENGLISH = {"tt4508902": {1, 3}}
+
+
+def _finite_number(value, default: float = 0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
 
 
 def play_source(imdb: str, en: str, kind: str, season: int, episode: int,
@@ -2516,6 +2576,11 @@ def start_play(body: dict) -> dict:
     }
     saved = history.get(content_key(watch_ctx)) if body.get("resume") else None
     start_at = resume_seconds(saved)
+    # revive del perro: SIEMPRE desde donde estaba la tele, no desde el historial
+    # (un FINISHED falso en el store devolvía 0 → el capítulo reiniciaba solo)
+    force = _finite_number(body.get("force_at"), 0.0)
+    if force > start_at:
+        start_at = int(force)
     try:
         res = play_source(imdb, en, kind, season, episode, body.get("audio") or "es")
     except Exception as exc:  # noqa: BLE001
@@ -2634,14 +2699,6 @@ def start_play(body: dict) -> dict:
     }
 
 
-def _finite_number(value, default: float = 0.0) -> float:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return default
-    return number if math.isfinite(number) else default
-
-
 def start_phone_play(body: dict) -> dict:
     imdb = str(body.get("imdb") or "").strip()
     en = str(body.get("en") or body.get("title") or "").strip()
@@ -2663,6 +2720,9 @@ def start_phone_play(body: dict) -> dict:
     }
     saved = history.get(content_key(watch_ctx)) if body.get("resume") else None
     start_at = resume_seconds(saved)
+    force = _finite_number(body.get("force_at"), 0.0)
+    if force > start_at:
+        start_at = int(force)
     try:
         res = play_source(imdb, en, kind, season, episode, watch_ctx["audio"])
     except Exception as exc:  # noqa: BLE001
