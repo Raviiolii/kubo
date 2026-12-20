@@ -56,6 +56,22 @@ ssh debian-b journalctl -u kubo-phone --since -30min | grep -E "POST /api/play|\
 Si NO hay POST pero la tele se mueve = otro servidor (u otro perro) manda. Buscar procesos:
 `pgrep -af "python3 app.py"` en laptop y Debian, y puertos 8888/8898/8766.
 
+### 19/dic 18:39 — «buffering mucho» = límite de los mirrors, no tu internet (medido)
+
+Pruebas desde Debian B: pipe local **115 Mbps** (curl speedtest), lookmovie2.to ttfb
+0.5 s — tu conexión está limpia (el vídeo ni pasa por el laptop: TV↔Debian directo).
+El cuello: los hosts espejos (`srvNNN.fratitalite/bewarecting.space`) por IP: un
+segmento a 927 KB/s, el siguiente cuelga 40-70 s — throttle aleatorio por conexión.
+Mitigación castproxy v4.2: aire 150 s (24 seg) desde la carga del MANIFIESTO (antes
+esperaba al 1er request del receiver), sem 3 (más paralelo = partir el cupo, ganancia
+falsa), y si el receiver pide un segmento YA en vuelo se ESPERA al prefetch en vez de
+abrir 2ª conexión (doble descarga = nunca sacaban ventaja). Bug propio en el camino:
+`esperando` sin inicializar tiraba el handler en cada cache-hit (el congelamiento
+18:21-18:23 era ESO, medido y corregido). Aftermath E6: 1 reload en 3 min
+(mirror capado por debajo del tiempo real a ratos) — techo honesto del fuente gratis;
+si molesta mucho: fuente de pago o esperar a que rote el mirror.
+
+
 ## ⭐ ÚLTIMO — 19/dic/2026: «se corta y sale la pantalla de casting» → castproxy v4 read-ahead (`02e582b` en `~/agent-workspace`) + revive v3 (`3390a43`)
 El log `[revive]` (nuevo, en journal de Debian) atrapó la verdad con Rick y Morty: **stalls cada
 2–3 min** (`stall pos=176/248/424…`) con `502 upstream: The read operation timed out` desde
