@@ -774,11 +774,22 @@ def capture_watch(force: bool = False, status=None) -> dict | None:
             str(last.get("playing_audio") or last.get("audio") or ""),
             str(last.get("subs") or ""),
         )
+        fkey_now, dur_now = "", 0.0
         if saved:
             with PLAY_LOCK:
                 if LAST_PLAY.get("id") == watch_id:
                     LAST_PLAY["position"] = saved.get("position") or 0
                     LAST_PLAY["duration"] = saved.get("duration") or 0
+                    # posición VIVA en el dict en memoria (history puede ir a su
+                    # ritmo): es la que guía el read-ahead del proxy
+                    LAST_PLAY["posf"] = int(position or 0)
+                    fkey_now = str(LAST_PLAY.get("fkey") or "")
+                    dur_now = float(saved.get("duration") or duration or 0)
+            if fkey_now and dur_now > 0:
+                # el proxy tiene el playlist congelado (10 s/seg): el playhead
+                # real va POR DETRÁS del índice que la TV pide (buffer interno);
+                # solo así el filler rellena de verdad hacia delante
+                proxy_seek(fkey_now, int(position // 10), int(dur_now // 10) + 1)
         return saved
     except Exception:  # noqa: BLE001 - una desconexión no tumba el servidor
         return None
@@ -809,6 +820,18 @@ def _tv_awake() -> bool:
         return not bool(d.get("standby", True))
     except Exception:  # noqa: BLE001
         return False
+
+
+def proxy_seek(key: str, index: int, total: int) -> None:
+    """Dile al proxy dónde está el playhead REAL (la TV pide segmentos 3-4x más
+    rápido de lo que los reproduce; sin esto el _filler rellena desde el último
+    índice pedido y se queda atrás)."""
+    try:
+        req = urllib.request.Request(
+            f"{PROXY}/v/{key}/seek?i={index}&n={total}", method="POST")
+        urllib.request.urlopen(req, timeout=1.5).read(2)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _advance_next() -> None:
@@ -2674,11 +2697,13 @@ def start_play(body: dict) -> dict:
                 "session_id": session_id,
                 "position": start_at,
                 "captured_at": 0,
+                "posf": start_at,   # última posición VISTA por el watch worker
                 "started_at": time.time(),
                 "user_stop_at": 0,   # play nuevo = borrón y cuenta nueva
                 "user_pause_at": 0,
                 "playing_audio": res.get("audio_lang") or "en",
                 "audio_src": res.get("audio_src") or "",
+                "fkey": fkey,
                 "next_episode": next_hint if kind == "show" else None,
                 "next_checked_at": time.time() if next_hint else 0,
             }
