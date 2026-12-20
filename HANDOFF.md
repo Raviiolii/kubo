@@ -72,6 +72,35 @@ abrir 2ª conexión (doble descarga = nunca sacaban ventaja). Bug propio en el c
 si molesta mucho: fuente de pago o esperar a que rote el mirror.
 
 
+### 19/dic 19:32 — «que NUNCA pare»: castproxy v5 filler + file-cache (local, sin remote)
+
+Isaac pide cero interrupciones. Medido: los mirrors dan ~4.5 MB/s en ráfagas y luego
+cuelgan minutos (por CONEXIÓN) → la defensa es tener el episodio DESCARGADO por delante.
+
+- **Filler thread** (único): cada 2 s empuja el plan VIVO (mayor `_last`, no mayor i —
+  tras un reload el viejo ya no se pisa) hacia delante hasta WINDOW=600 (todo el ep),
+  tope 12/round con **backpressure** (inflight>=12 = mirror colgado, no encharcar —
+  los 129 threads zombis de la 1ª versión real). TTL solo a lo que la TV ya pidió
+  (`_seen`): antes el aire caducaba y el filler se re-descargaba a sí mismo ETERNO.
+- **File cache v5.1**: mp4 progresivos (voe/lookmovie) se bajan ENTEROS a
+  `/var/tmp/castcache` (kubophone, ~3 GB libres de 24) y los Range de la TV se sirven
+  LOCALES en cuanto el fichero alcanza el puntero. Probado offline: mirror MATADO,
+  segmento byte-exact servido desde disco. Solo video real (v5.2: .vtt no, basura).
+- **`/stats`** en el proxy: cache/MB/inflight/plans(i,n,cached_ahead)/files — el
+  diagnóstico de cualquier «buffering» es `curl localhost:8766/stats` en 2 s.
+- **app**: revive pasa `force_at` (posicion VIVA — el store con FINISHED falso devolvía
+  0 y reiniciaba el capítulo); AUTO-NEXT al acabar capítulo: `_advance_next()` solo con
+  tele DESPIERTA (eureka standby=false) y siguiente CONOCIDO; si no está en la fuente,
+  se queda PARADO (jamás sustituye — el bug del capítulo equivocao no vuelve).
+- Veredicto honesto en vivo (Rick & Morty S9E3): filler llenó 385MB/443 seg (73 de aire
+  = ~6 min) e incluso así el receiver recargaba ~1x/min — el Chromecast RE-LIST el
+  manifiesto (GET /h/x.m3u8 con srvNNN distinto) y re-ancla el puntero, descartando el
+  aire. Top-1 en el re-list. Es límite del receiver, no de la red ni de Debian.
+- Lo que SÍ se eliminó: reinicios a 0, capítulos equivocados, y la muerte definitiva
+  (ahora siempre rebrota solo). Los pantallazos cortos al recargar quedan mientras la
+  fuente sea gratis. Para cero-pantallazos: fuente de pago o re-list con URL estable.
+
+
 ## ⭐ ÚLTIMO — 19/dic/2026: «se corta y sale la pantalla de casting» → castproxy v4 read-ahead (`02e582b` en `~/agent-workspace`) + revive v3 (`3390a43`)
 El log `[revive]` (nuevo, en journal de Debian) atrapó la verdad con Rick y Morty: **stalls cada
 2–3 min** (`stall pos=176/248/424…`) con `502 upstream: The read operation timed out` desde
